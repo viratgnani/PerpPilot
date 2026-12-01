@@ -17,6 +17,9 @@ from app.kalshi_client import (
     KalshiMarketDataService,
     _build_reference_funding_history,
     _build_reference_orderbook,
+    parse_live_equity_market,
+    parse_live_funding_history,
+    parse_live_orderbook,
 )
 from app.models import (
     ComparatorRequest,
@@ -78,7 +81,7 @@ def test_exact_liquidation_equity_equals_maintenance_margin(side: str) -> None:
 @pytest.mark.parametrize("side", ["long", "short"])
 def test_breakeven_move_produces_zero_net_pnl(side: str) -> None:
     svc = KalshiMarketDataService()
-    nvda = svc.get_reference_market("NVDA-PERP")
+    nvda = svc.get_cached_or_reference_market("NVDA-PERP")
     assert nvda is not None
 
     initial = calculate_position(
@@ -179,7 +182,7 @@ def test_funding_direction_sign_flip_and_horizons() -> None:
 
 def test_comparator_returns_all_four_and_caps_option_loss() -> None:
     svc = KalshiMarketDataService()
-    tsla = svc.get_reference_market("TSLA-PERP")
+    tsla = svc.get_cached_or_reference_market("TSLA-PERP")
     assert tsla is not None
     res = compare_instruments(
         ComparatorRequest(
@@ -200,7 +203,7 @@ def test_comparator_returns_all_four_and_caps_option_loss() -> None:
 
 def test_market_intelligence_slippage_and_history() -> None:
     svc = KalshiMarketDataService()
-    aapl = svc.get_reference_market("AAPL-PERP")
+    aapl = svc.get_cached_or_reference_market("AAPL-PERP")
     assert aapl is not None
     bids, asks = _build_reference_orderbook(aapl)
     hist = _build_reference_funding_history(aapl, days=14)
@@ -211,3 +214,59 @@ def test_market_intelligence_slippage_and_history() -> None:
     assert len(intel.slippage_estimates) == 4
     slips = [s.buy_slippage_bps for s in intel.slippage_estimates if s.buy_slippage_bps is not None]
     assert slips == sorted(slips)
+
+
+def test_live_kalshi_schema_parsers() -> None:
+    raw_mkt = {
+        "ticker": "KXAAPLPERP",
+        "title": "AAPL",
+        "asset_class": "Equities",
+        "status": "active",
+        "contract_size": "0.020000",
+        "bid": "7.0382",
+        "ask": "7.0413",
+        "price": "7.0401",
+        "leverage_estimate": 4.9628,
+        "settlement_mark_price": {"price": "7.0401", "ts_ms": 1796131505570},
+        "liquidation_mark_price": {"price": "7.0402", "ts_ms": 1796131508038},
+        "reference_price": {"price": "7.0406", "ts_ms": 1796131508000},
+        "open_interest": "69007.50",
+        "open_interest_notional_value_dollars": "485819.70",
+        "volume_24h": "1189645.24",
+        "volume_24h_notional_value_dollars": "8450917.52",
+        "schedule": {"is_open": True},
+    }
+    parsed = parse_live_equity_market(raw_mkt)
+    assert parsed is not None
+    assert parsed.ticker == "KXAAPLPERP"
+    assert parsed.underlying_symbol == "AAPL"
+    assert parsed.contract_price == pytest.approx(7.0401, abs=1e-4)
+    assert parsed.mark_price == pytest.approx(352.01, abs=0.02)
+    assert parsed.spot_price == pytest.approx(352.03, abs=0.02)
+    assert parsed.max_leverage == pytest.approx(4.96, abs=0.01)
+    assert parsed.data_source == "live_kalshi_api"
+
+    # Non-equities market should be filtered out
+    assert parse_live_equity_market({**raw_mkt, "asset_class": "Crypto", "ticker": "KXBTCPERP"}) is None
+
+    ob_payload = {
+        "orderbook": {
+            "bids": [["7.0300", "500.00"], ["7.0382", "4000.00"]],
+            "asks": [["7.0500", "200.00"], ["7.0413", "1448.59"]],
+        }
+    }
+    bids, asks = parse_live_orderbook(ob_payload, 0.02)
+    assert bids[0].price > bids[1].price  # Best bid first
+    assert asks[0].price < asks[1].price  # Best ask first
+    assert asks[0].notional_usd == pytest.approx(7.0413 * 1448.59, abs=0.05)
+
+    hist_payload = {
+        "funding_rates": [
+            {"funding_rate": -0.000018955, "funding_time": "2026-11-30T21:00:00Z", "mark_price": "7.0645"},
+            {"funding_rate": 0.0001, "funding_time": "2026-11-29T21:00:00Z", "mark_price": "7.1000"},
+        ]
+    }
+    hist = parse_live_funding_history(hist_payload, 0.02)
+    assert hist[0].date == "2026-11-29"
+    assert hist[1].date == "2026-11-30"
+    assert hist[0].daily_rate_bps == pytest.approx(1.0, abs=0.01)

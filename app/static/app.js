@@ -2,7 +2,7 @@
   const state = {
     markets: [],
     marketMap: {},
-    selectedTicker: "NVDA-PERP",
+    selectedTicker: "KXNVDAPERP",
     posSide: "long",
     liqSide: "long",
     fundSide: "long",
@@ -45,15 +45,17 @@
   function updateHeaderTicker() {
     const m = currentMarket();
     if (!m) return;
+    const contractPx = m.contract_price > 0 ? m.contract_price : m.mark_price * m.contract_size_shares;
+    $("hdr-contract-px").textContent = `$${contractPx.toFixed(4)}`;
     $("hdr-mark").textContent = fmtUsd(m.mark_price);
     $("hdr-spot").textContent = fmtUsd(m.spot_price);
-    $("hdr-lev").textContent = `${m.max_leverage.toFixed(1)}x`;
-    $("hdr-fund").textContent = `${m.current_daily_funding_bps >= 0 ? "+" : ""}${m.current_daily_funding_bps.toFixed(1)} bps`;
+    $("hdr-lev").textContent = `${m.max_leverage.toFixed(2)}x`;
+    $("hdr-fund").textContent = `${m.current_daily_funding_bps >= 0 ? "+" : ""}${m.current_daily_funding_bps.toFixed(2)} bps`;
 
     $("pos-price").value = m.mark_price.toFixed(2);
     $("liq-entry").value = m.mark_price.toFixed(2);
     $("liq-mm-rate").value = (m.maintenance_margin_rate * 100).toFixed(1);
-    $("fund-rate").value = m.current_daily_funding_bps.toFixed(1);
+    $("fund-rate").value = m.current_daily_funding_bps.toFixed(2);
 
     const cappedLev = Math.min(Number($("pos-leverage").value), m.max_leverage);
     $("pos-leverage").max = Math.max(6.5, m.max_leverage).toFixed(1);
@@ -63,6 +65,19 @@
     $("liq-lev-badge").textContent = `${cappedLev.toFixed(1)}x`;
     $("fund-leverage").value = cappedLev;
     $("cmp-lev").value = cappedLev;
+  }
+
+  function updateFeedBadge(dataSource, count, err) {
+    const badge = $("data-source-badge");
+    if (dataSource === "live_kalshi_api") {
+      badge.className = "status-pill status-live";
+      badge.textContent = `Live Kalshi API (${count} Stocks)`;
+      badge.title = "Connected to https://external-api.kalshi.com/trade-api/v2/margin";
+    } else {
+      badge.className = "status-pill status-ref";
+      badge.textContent = "Reference Feed";
+      badge.title = err || "Using reference stock perp feed";
+    }
   }
 
   function bindSegmented(containerId, onChange) {
@@ -352,7 +367,7 @@
   }
 
   // ---------------- TOOL 5 ----------------
-  async function refreshIntelligence(tryLive = false) {
+  async function refreshIntelligence(tryLive = true) {
     const m = currentMarket();
     if (!m) return;
     const [intel, caps] = await Promise.all([
@@ -361,6 +376,10 @@
     ]);
 
     const mk = intel.market;
+    state.marketMap[mk.ticker] = mk;
+    if (mk.ticker === state.selectedTicker) {
+      $("hdr-fund").textContent = `${mk.current_daily_funding_bps >= 0 ? "+" : ""}${mk.current_daily_funding_bps.toFixed(2)} bps`;
+    }
     $("intel-mark-spot").textContent = `${fmtUsd(mk.mark_price)} / ${fmtUsd(mk.spot_price)}`;
     $("intel-basis").textContent = `Basis: ${mk.basis_bps >= 0 ? "+" : ""}${mk.basis_bps.toFixed(1)} bps`;
 
@@ -399,9 +418,8 @@
 
   function renderDepthChart(bids, asks) {
     const W = 560, H = 200, padL = 42, padR = 18, padT = 16, padB = 28;
-    const revBids = [...bids].reverse();
     let cum = 0;
-    const bidPts = revBids.map((b) => { cum += b.notional_usd; return { price: b.price, cum }; }).reverse();
+    const bidPts = bids.map((b) => { cum += b.notional_usd; return { price: b.price, cum }; }).reverse();
     cum = 0;
     const askPts = asks.map((a) => { cum += a.notional_usd; return { price: a.price, cum }; });
 
@@ -411,7 +429,7 @@
     const xOf = (p) => padL + ((p - minP) / Math.max(0.01, maxP - minP)) * (W - padL - padR);
     const yOf = (c) => padT + (1 - c / maxC) * (H - padT - padB);
 
-    const bidLine = [...bidPts].reverse().map((p) => `${xOf(p.price)},${yOf(p.cum)}`).join(" ");
+    const bidLine = bidPts.map((p) => `${xOf(p.price)},${yOf(p.cum)}`).join(" ");
     const askLine = askPts.map((p) => `${xOf(p.price)},${yOf(p.cum)}`).join(" ");
 
     $("intel-depth-svg").innerHTML = `
@@ -447,7 +465,7 @@
     `;
   }
 
-  async function refreshAll(tryLive = false) {
+  async function refreshAll(tryLive = true) {
     await Promise.all([
       refreshPosition(),
       refreshLiquidation(),
@@ -457,37 +475,42 @@
     ]);
   }
 
-  async function init() {
-    setupTabs();
-    const data = await apiGet("/api/v1/markets");
+  function populateMarkets(data) {
     state.markets = data.markets;
+    state.marketMap = {};
     state.markets.forEach((m) => { state.marketMap[m.ticker] = m; });
+    updateFeedBadge(data.data_source, state.markets.length, data.live_probe_error);
 
     const sel = $("global-ticker");
-    sel.innerHTML = state.markets.map((m) => `<option value="${m.ticker}">${m.ticker} (${m.underlying_symbol})</option>`).join("");
+    sel.innerHTML = state.markets.map((m) => `<option value="${m.ticker}">${m.underlying_symbol} · ${m.ticker}</option>`).join("");
+    if (!state.marketMap[state.selectedTicker] && state.markets.length) {
+      state.selectedTicker = state.markets[0].ticker;
+    }
     sel.value = state.selectedTicker;
+  }
+
+  async function init() {
+    setupTabs();
+    const data = await apiGet("/api/v1/markets?live=true");
+    populateMarkets(data);
+
+    const sel = $("global-ticker");
     sel.addEventListener("change", () => {
       state.selectedTicker = sel.value;
       updateHeaderTicker();
-      refreshAll();
+      refreshAll(true);
     });
 
     $("probe-live-btn").addEventListener("click", async () => {
       const btn = $("probe-live-btn");
-      btn.textContent = "Probing...";
+      btn.textContent = "Refreshing...";
       try {
-        const res = await apiGet("/api/v1/markets?live=true");
-        const badge = $("data-source-badge");
-        if (res.data_source === "live_kalshi_api") {
-          badge.className = "status-pill status-live";
-          badge.textContent = "Live Kalshi API";
-        } else {
-          badge.className = "status-pill status-ref";
-          badge.textContent = "Reference Feed (API Offline)";
-          badge.title = res.live_probe_error || "Live endpoint unreachable";
-        }
+        const res = await apiGet("/api/v1/markets?live=true&refresh=true");
+        populateMarkets(res);
+        updateHeaderTicker();
+        await refreshAll(true);
       } finally {
-        btn.textContent = "Probe Kalshi API";
+        btn.textContent = "Refresh Live";
       }
     });
 

@@ -13,7 +13,7 @@ DataSource = Literal["live_kalshi_api", "reference_feed"]
 
 class OrderbookLevel(BaseModel):
     price: float = Field(..., gt=0)
-    contracts: int = Field(..., ge=0)
+    contracts: float = Field(..., ge=0)
     notional_usd: float = Field(..., ge=0)
 
 
@@ -32,6 +32,7 @@ class StockPerpMarket(BaseModel):
     sector: str
     contract_size_shares: float = 0.02
     contracts_per_share: int = 50
+    contract_price: float = 0.0
     spot_price: float
     mark_price: float
     liquidation_mark_price: float
@@ -47,12 +48,15 @@ class StockPerpMarket(BaseModel):
     current_daily_funding_bps: float
     avg_7d_daily_funding_bps: float
     avg_30d_daily_funding_bps: float
-    open_interest_contracts: int
+    open_interest_contracts: float
     open_interest_usd: float
-    volume_24h_contracts: int
+    volume_24h_contracts: float
     volume_24h_usd: float
     volume_7d_avg_usd: float
     implied_vol_30d_pct: float
+    fractional_trading_enabled: bool = True
+    minimum_quantity: float = 0.01
+    is_market_open: bool = True
     trading_schedule: str
     funding_schedule: str = "Daily at 4:00 PM ET"
     next_dividend_note: str

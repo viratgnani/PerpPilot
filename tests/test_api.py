@@ -24,16 +24,17 @@ def test_static_and_health_routes() -> None:
 
 
 def test_markets_and_all_five_tools_endpoints() -> None:
-    r_mkts = client.get("/api/v1/markets")
+    r_mkts = client.get("/api/v1/markets?live=false")
     assert r_mkts.status_code == 200
     mkts = r_mkts.json()["markets"]
     assert len(mkts) >= 7
-    nvda = next(m for m in mkts if m["ticker"] == "NVDA-PERP")
+    nvda = next(m for m in mkts if m["underlying_symbol"] == "NVDA")
+    ticker = nvda["ticker"]
 
     r_pos = client.post(
         "/api/v1/calculate/position",
         json={
-            "ticker": "NVDA-PERP",
+            "ticker": ticker,
             "side": "long",
             "margin_usd": 100.0,
             "leverage": 4.0,
@@ -48,7 +49,7 @@ def test_markets_and_all_five_tools_endpoints() -> None:
     r_liq = client.post(
         "/api/v1/calculate/liquidation",
         json={
-            "ticker": "NVDA-PERP",
+            "ticker": ticker,
             "side": "long",
             "margin_usd": 100.0,
             "extra_margin_usd": 25.0,
@@ -64,7 +65,7 @@ def test_markets_and_all_five_tools_endpoints() -> None:
     r_fund = client.post(
         "/api/v1/calculate/funding",
         json={
-            "ticker": "NVDA-PERP",
+            "ticker": ticker,
             "side": "long",
             "margin_usd": 100.0,
             "leverage": 4.0,
@@ -79,7 +80,7 @@ def test_markets_and_all_five_tools_endpoints() -> None:
     r_cmp = client.post(
         "/api/v1/compare",
         json={
-            "ticker": "NVDA-PERP",
+            "ticker": ticker,
             "capital_usd": 1000.0,
             "perp_leverage": 4.0,
             "expected_move_pct": 5.0,
@@ -90,9 +91,9 @@ def test_markets_and_all_five_tools_endpoints() -> None:
     assert r_cmp.status_code == 200
     assert len(r_cmp.json()["instruments"]) == 4
 
-    r_intel = client.get("/api/v1/intelligence/NVDA-PERP")
+    r_intel = client.get(f"/api/v1/intelligence/{ticker}?live=false")
     assert r_intel.status_code == 200
-    assert r_intel.json()["market"]["ticker"] == "NVDA-PERP"
+    assert r_intel.json()["market"]["ticker"] == ticker
 
-    r_missing = client.get("/api/v1/intelligence/UNKNOWN-PERP")
+    r_missing = client.get("/api/v1/intelligence/UNKNOWN-PERP?live=false")
     assert r_missing.status_code == 404

@@ -72,19 +72,26 @@ async def live_inspect() -> dict[str, Any]:
 
 
 @app.get("/api/v1/markets")
-async def list_markets(live: bool = Query(default=False)) -> dict[str, Any]:
-    markets, source, live_error = await market_service.get_markets(try_live=live)
+async def list_markets(
+    live: bool = Query(default=True),
+    refresh: bool = Query(default=False),
+) -> dict[str, Any]:
+    markets, source, live_error = await market_service.get_markets(
+        try_live=live,
+        force_refresh=refresh,
+    )
     return {
         "data_source": source,
         "live_probe_attempted": live,
         "live_probe_error": live_error,
+        "count": len(markets),
         "markets": [m.model_dump() for m in markets],
     }
 
 
 @app.post("/api/v1/calculate/position", response_model=PositionCalcResponse)
 async def api_calculate_position(req: PositionCalcRequest) -> PositionCalcResponse:
-    market = market_service.get_reference_market(req.ticker)
+    market = market_service.get_cached_or_reference_market(req.ticker)
     return calculate_position(req, market=market)
 
 
@@ -95,13 +102,13 @@ async def api_simulate_liquidation(req: LiquidationSimRequest) -> LiquidationSim
 
 @app.post("/api/v1/calculate/funding", response_model=FundingCalcResponse)
 async def api_calculate_funding(req: FundingCalcRequest) -> FundingCalcResponse:
-    market = market_service.get_reference_market(req.ticker)
+    market = market_service.get_cached_or_reference_market(req.ticker)
     return calculate_funding(req, market=market)
 
 
 @app.post("/api/v1/compare", response_model=ComparatorResponse)
 async def api_compare_instruments(req: ComparatorRequest) -> ComparatorResponse:
-    market = market_service.get_reference_market(req.ticker)
+    market = market_service.get_cached_or_reference_market(req.ticker)
     if market is None:
         raise HTTPException(status_code=404, detail=f"Unknown ticker: {req.ticker}")
     return compare_instruments(req, market=market)
@@ -110,7 +117,7 @@ async def api_compare_instruments(req: ComparatorRequest) -> ComparatorResponse:
 @app.get("/api/v1/intelligence/{ticker}", response_model=MarketIntelligenceResponse)
 async def api_market_intelligence(
     ticker: str,
-    live: bool = Query(default=False),
+    live: bool = Query(default=True),
 ) -> MarketIntelligenceResponse:
     try:
         market, bids, asks, history, _ = await market_service.get_market_bundle(ticker, try_live=live)

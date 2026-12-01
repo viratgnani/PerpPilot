@@ -1,11 +1,13 @@
-"""Kalshi Perps (/margin) market data client with deterministic reference feed fallback."""
+"""Kalshi Perps (/margin) market data client with live parsing and deterministic fallback."""
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import date, timedelta
 import math
 import os
+import time
 from typing import Any
 
 import httpx
@@ -17,6 +19,21 @@ KALSHI_MARGIN_BASE_URL = os.getenv(
     "KALSHI_MARGIN_BASE_URL",
     "https://external-api.kalshi.com/trade-api/v2/margin",
 )
+
+# Friendly display metadata for common US equity perp symbols
+_EQUITY_META: dict[str, tuple[str, str, float, str]] = {
+    "NVDA": ("NVIDIA Corp.", "Semiconductors", 48.0, "Quarterly ~$0.01/sh; cash adjustment on ex-date."),
+    "AAPL": ("Apple Inc.", "Consumer Tech", 24.0, "Quarterly ~$0.25/sh; longs receive & shorts pay cash adjustment."),
+    "TSLA": ("Tesla Inc.", "Automotive / AI", 62.0, "No regular cash dividend; corporate splits adjust contract ratios."),
+    "MSFT": ("Microsoft Corp.", "Cloud & AI", 25.0, "Quarterly ~$0.83/sh; cash adjustment applied on ex-date."),
+    "AMZN": ("Amazon.com Inc.", "E-Commerce / Cloud", 31.0, "No regular cash dividend."),
+    "META": ("Meta Platforms Inc.", "Digital Media", 36.0, "Quarterly ~$0.50/sh; cash adjustment on ex-date."),
+    "GOOGL": ("Alphabet Inc.", "Internet & AI", 29.0, "Quarterly ~$0.20/sh; cash adjustment on ex-date."),
+    "AMD": ("Advanced Micro Devices", "Semiconductors", 52.0, "No regular cash dividend."),
+    "PLTR": ("Palantir Technologies", "Enterprise AI", 64.0, "No regular cash dividend."),
+    "SPY": ("SPDR S&P 500 ETF", "US Large Cap Index", 15.0, "Quarterly ETF distribution; cash adjustment on ex-date."),
+    "QQQ": ("Invesco QQQ Trust", "Nasdaq-100 ETF", 20.0, "Quarterly ETF distribution; cash adjustment on ex-date."),
+}
 
 
 @dataclass(frozen=True)
@@ -39,126 +56,32 @@ class _TickerSeed:
 
 
 _REFERENCE_SEEDS: tuple[_TickerSeed, ...] = (
-    _TickerSeed(
-        ticker="NVDA-PERP",
-        symbol="NVDA",
-        company_name="NVIDIA Corp.",
-        sector="Semiconductors",
-        spot_price=182.40,
-        basis_bps=6.6,
-        spread_bps=4.4,
-        max_leverage=5.0,
-        maintenance_margin_rate=0.10,
-        daily_funding_bps=4.8,
-        oi_usd=18_450_000.0,
-        vol_24h_usd=24_900_000.0,
-        vol_7d_avg_usd=16_200_000.0,
-        iv_30d_pct=48.0,
-        dividend_note="Quarterly ~$0.01/sh (~0.02% yield); cash adjustment on ex-date.",
-    ),
-    _TickerSeed(
-        ticker="AAPL-PERP",
-        symbol="AAPL",
-        company_name="Apple Inc.",
-        sector="Consumer Tech",
-        spot_price=228.50,
-        basis_bps=3.1,
-        spread_bps=3.5,
-        max_leverage=6.4,
-        maintenance_margin_rate=0.08,
-        daily_funding_bps=2.4,
-        oi_usd=14_200_000.0,
-        vol_24h_usd=12_800_000.0,
-        vol_7d_avg_usd=11_900_000.0,
-        iv_30d_pct=24.0,
-        dividend_note="Quarterly ~$0.25/sh; longs receive & shorts pay cash adjustment on ex-date.",
-    ),
-    _TickerSeed(
-        ticker="TSLA-PERP",
-        symbol="TSLA",
-        company_name="Tesla Inc.",
-        sector="Automotive / AI",
-        spot_price=336.80,
-        basis_bps=-5.4,
-        spread_bps=6.5,
-        max_leverage=4.0,
-        maintenance_margin_rate=0.125,
-        daily_funding_bps=-3.6,
-        oi_usd=16_700_000.0,
-        vol_24h_usd=28_400_000.0,
-        vol_7d_avg_usd=19_100_000.0,
-        iv_30d_pct=62.0,
-        dividend_note="No regular cash dividend; corporate splits adjust contract ratios.",
-    ),
-    _TickerSeed(
-        ticker="MSFT-PERP",
-        symbol="MSFT",
-        company_name="Microsoft Corp.",
-        sector="Cloud & AI",
-        spot_price=421.10,
-        basis_bps=2.4,
-        spread_bps=3.8,
-        max_leverage=6.0,
-        maintenance_margin_rate=0.085,
-        daily_funding_bps=2.1,
-        oi_usd=9_800_000.0,
-        vol_24h_usd=8_600_000.0,
-        vol_7d_avg_usd=8_900_000.0,
-        iv_30d_pct=25.0,
-        dividend_note="Quarterly ~$0.83/sh; cash adjustment applied across open positions.",
-    ),
-    _TickerSeed(
-        ticker="AMZN-PERP",
-        symbol="AMZN",
-        company_name="Amazon.com Inc.",
-        sector="E-Commerce / Cloud",
-        spot_price=207.90,
-        basis_bps=4.3,
-        spread_bps=4.8,
-        max_leverage=5.0,
-        maintenance_margin_rate=0.10,
-        daily_funding_bps=3.2,
-        oi_usd=8_900_000.0,
-        vol_24h_usd=9_300_000.0,
-        vol_7d_avg_usd=8_400_000.0,
-        iv_30d_pct=31.0,
-        dividend_note="No regular cash dividend.",
-    ),
-    _TickerSeed(
-        ticker="META-PERP",
-        symbol="META",
-        company_name="Meta Platforms Inc.",
-        sector="Digital Media",
-        spot_price=588.20,
-        basis_bps=3.9,
-        spread_bps=5.8,
-        max_leverage=5.0,
-        maintenance_margin_rate=0.10,
-        daily_funding_bps=2.9,
-        oi_usd=7_400_000.0,
-        vol_24h_usd=7_100_000.0,
-        vol_7d_avg_usd=9_800_000.0,
-        iv_30d_pct=36.0,
-        dividend_note="Quarterly ~$0.50/sh; cash adjustment on ex-date.",
-    ),
-    _TickerSeed(
-        ticker="SPY-PERP",
-        symbol="SPY",
-        company_name="SPDR S&P 500 ETF",
-        sector="US Large Cap Index",
-        spot_price=596.40,
-        basis_bps=1.8,
-        spread_bps=2.4,
-        max_leverage=6.4,
-        maintenance_margin_rate=0.08,
-        daily_funding_bps=1.6,
-        oi_usd=22_300_000.0,
-        vol_24h_usd=19_500_000.0,
-        vol_7d_avg_usd=18_200_000.0,
-        iv_30d_pct=15.0,
-        dividend_note="Quarterly ETF distribution; cash adjustment applied on ex-date.",
-    ),
+    _TickerSeed("KXNVDAPERP", "NVDA", "NVIDIA Corp.", "Semiconductors", 182.40, 6.6, 4.4, 5.0, 0.10, 4.8, 18_450_000.0, 24_900_000.0, 16_200_000.0, 48.0, _EQUITY_META["NVDA"][3]),
+    _TickerSeed("KXAAPLPERP", "AAPL", "Apple Inc.", "Consumer Tech", 352.03, -1.4, 4.4, 4.96, 0.10, -0.19, 485_820.0, 8_450_918.0, 7_900_000.0, 24.0, _EQUITY_META["AAPL"][3]),
+    _TickerSeed("KXTSLAPERP", "TSLA", "Tesla Inc.", "Automotive / AI", 336.80, -5.4, 6.5, 4.0, 0.125, -3.6, 16_700_000.0, 28_400_000.0, 19_100_000.0, 62.0, _EQUITY_META["TSLA"][3]),
+    _TickerSeed("KXMSFTPERP", "MSFT", "Microsoft Corp.", "Cloud & AI", 421.10, 2.4, 3.8, 6.0, 0.085, 2.1, 9_800_000.0, 8_600_000.0, 8_900_000.0, 25.0, _EQUITY_META["MSFT"][3]),
+    _TickerSeed("KXAMZNPERP", "AMZN", "Amazon.com Inc.", "E-Commerce / Cloud", 207.90, 4.3, 4.8, 5.0, 0.10, 3.2, 8_900_000.0, 9_300_000.0, 8_400_000.0, 31.0, _EQUITY_META["AMZN"][3]),
+    _TickerSeed("KXMETAPERP", "META", "Meta Platforms Inc.", "Digital Media", 588.20, 3.9, 5.8, 5.0, 0.10, 2.9, 7_400_000.0, 7_100_000.0, 9_800_000.0, 36.0, _EQUITY_META["META"][3]),
+    _TickerSeed("KXSPYPERP", "SPY", "SPDR S&P 500 ETF", "US Large Cap Index", 596.40, 1.8, 2.4, 6.4, 0.08, 1.6, 22_300_000.0, 19_500_000.0, 18_200_000.0, 15.0, _EQUITY_META["SPY"][3]),
 )
+
+# Backward-compatible ticker aliases (e.g. NVDA-PERP -> KXNVDAPERP)
+_TICKER_ALIASES: dict[str, str] = {
+    "NVDA-PERP": "KXNVDAPERP",
+    "AAPL-PERP": "KXAAPLPERP",
+    "TSLA-PERP": "KXTSLAPERP",
+    "MSFT-PERP": "KXMSFTPERP",
+    "AMZN-PERP": "KXAMZNPERP",
+    "META-PERP": "KXMETAPERP",
+    "SPY-PERP": "KXSPYPERP",
+}
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        return float(val) if val is not None else default
+    except (TypeError, ValueError):
+        return default
 
 
 def _build_reference_market(seed: _TickerSeed) -> StockPerpMarket:
@@ -166,9 +89,9 @@ def _build_reference_market(seed: _TickerSeed) -> StockPerpMarket:
     half_spread = mark * (seed.spread_bps / 20_000.0)
     best_bid = round(mark - half_spread, 2)
     best_ask = round(mark + half_spread, 2)
-    contract_notional = mark * CONTRACT_SIZE_SHARES
-    oi_contracts = int(round(seed.oi_usd / contract_notional))
-    vol_contracts = int(round(seed.vol_24h_usd / contract_notional))
+    contract_px = round(mark * CONTRACT_SIZE_SHARES, 4)
+    oi_contracts = round(seed.oi_usd / contract_px, 2) if contract_px > 0 else 0.0
+    vol_contracts = round(seed.vol_24h_usd / contract_px, 2) if contract_px > 0 else 0.0
 
     return StockPerpMarket(
         ticker=seed.ticker,
@@ -177,6 +100,7 @@ def _build_reference_market(seed: _TickerSeed) -> StockPerpMarket:
         sector=seed.sector,
         contract_size_shares=CONTRACT_SIZE_SHARES,
         contracts_per_share=50,
+        contract_price=contract_px,
         spot_price=seed.spot_price,
         mark_price=mark,
         liquidation_mark_price=mark,
@@ -198,6 +122,9 @@ def _build_reference_market(seed: _TickerSeed) -> StockPerpMarket:
         volume_24h_usd=seed.vol_24h_usd,
         volume_7d_avg_usd=seed.vol_7d_avg_usd,
         implied_vol_30d_pct=seed.iv_30d_pct,
+        fractional_trading_enabled=True,
+        minimum_quantity=0.01,
+        is_market_open=True,
         trading_schedule="Sun 6:00 PM – Fri 5:00 PM ET (scheduled US equity perp sessions)",
         funding_schedule="Daily at 4:00 PM ET",
         next_dividend_note=seed.dividend_note,
@@ -209,7 +136,6 @@ def _build_reference_orderbook(market: StockPerpMarket) -> tuple[list[OrderbookL
     """Construct a deterministic 12-level L2 book per side scaled to market liquidity."""
     bids: list[OrderbookLevel] = []
     asks: list[OrderbookLevel] = []
-    # Higher-volume tickers get deeper top-of-book liquidity
     depth_scale = max(0.45, market.volume_24h_usd / 15_000_000.0)
     step_bps = max(2.0, market.spread_bps * 0.85)
 
@@ -218,20 +144,20 @@ def _build_reference_orderbook(market: StockPerpMarket) -> tuple[list[OrderbookL
         bid_px = round(market.best_bid * (1.0 - offset_frac), 2)
         ask_px = round(market.best_ask * (1.0 + offset_frac), 2)
         base_usd = (3_500.0 + i * 3_200.0 + (i * i) * 450.0) * depth_scale
-        bid_contracts = max(50, int(round(base_usd / (bid_px * CONTRACT_SIZE_SHARES))))
-        ask_contracts = max(50, int(round((base_usd * (0.96 + 0.01 * (i % 3))) / (ask_px * CONTRACT_SIZE_SHARES))))
+        bid_contracts = round(base_usd / (bid_px * market.contract_size_shares), 2)
+        ask_contracts = round((base_usd * (0.96 + 0.01 * (i % 3))) / (ask_px * market.contract_size_shares), 2)
         bids.append(
             OrderbookLevel(
                 price=bid_px,
                 contracts=bid_contracts,
-                notional_usd=round(bid_contracts * CONTRACT_SIZE_SHARES * bid_px, 2),
+                notional_usd=round(bid_contracts * market.contract_size_shares * bid_px, 2),
             )
         )
         asks.append(
             OrderbookLevel(
                 price=ask_px,
                 contracts=ask_contracts,
-                notional_usd=round(ask_contracts * CONTRACT_SIZE_SHARES * ask_px, 2),
+                notional_usd=round(ask_contracts * market.contract_size_shares * ask_px, 2),
             )
         )
     return bids, asks
@@ -239,7 +165,7 @@ def _build_reference_orderbook(market: StockPerpMarket) -> tuple[list[OrderbookL
 
 def _build_reference_funding_history(market: StockPerpMarket, days: int = 14) -> list[FundingPoint]:
     """Generate 14 daily 4:00 PM ET funding prints anchored to the ticker's average rate."""
-    today = date(2026, 11, 28)
+    today = date(2026, 12, 1)
     history: list[FundingPoint] = []
     for idx in range(days - 1, -1, -1):
         d = today - timedelta(days=idx)
@@ -260,8 +186,164 @@ def _build_reference_funding_history(market: StockPerpMarket, days: int = 14) ->
     return history
 
 
+def parse_live_equity_market(
+    raw: dict[str, Any],
+    funding_bps: float | None = None,
+    avg_7d_funding_bps: float | None = None,
+) -> StockPerpMarket | None:
+    """Parse a single market object from GET /trade-api/v2/margin/markets into StockPerpMarket."""
+    if raw.get("asset_class") != "Equities" or raw.get("status") != "active":
+        return None
+    ticker = str(raw.get("ticker") or "").strip()
+    if not ticker:
+        return None
+
+    symbol = str(raw.get("title") or ticker.replace("KX", "").replace("PERP", "")).upper()
+    contract_size = _safe_float(raw.get("contract_size"), CONTRACT_SIZE_SHARES)
+    if contract_size <= 0:
+        contract_size = CONTRACT_SIZE_SHARES
+    scale = 1.0 / contract_size
+
+    raw_mark = _safe_float((raw.get("settlement_mark_price") or {}).get("price"), _safe_float(raw.get("price")))
+    if raw_mark <= 0:
+        return None
+    raw_liq_mark = _safe_float((raw.get("liquidation_mark_price") or {}).get("price"), raw_mark)
+    raw_spot = _safe_float((raw.get("reference_price") or {}).get("price"), raw_mark)
+    raw_bid = _safe_float(raw.get("bid"), raw_mark)
+    raw_ask = _safe_float(raw.get("ask"), raw_mark)
+
+    mark_price = round(raw_mark * scale, 2)
+    liq_mark_price = round(raw_liq_mark * scale, 2)
+    spot_price = round(raw_spot * scale, 2)
+    best_bid = round(raw_bid * scale, 2)
+    best_ask = round(raw_ask * scale, 2)
+
+    mid = (raw_bid + raw_ask) / 2.0
+    spread_bps = round(((raw_ask - raw_bid) / mid) * 10_000.0, 2) if mid > 0 and raw_ask >= raw_bid else 0.0
+    basis_bps = round(((raw_mark - raw_spot) / raw_spot) * 10_000.0, 2) if raw_spot > 0 else 0.0
+
+    max_leverage = round(max(1.0, _safe_float(raw.get("leverage_estimate"), 4.0)), 2)
+    min_im = round(1.0 / max_leverage, 4)
+    mm_rate = round(min_im * 0.5, 4)
+
+    oi_contracts = round(_safe_float(raw.get("open_interest")), 2)
+    oi_usd = round(_safe_float(raw.get("open_interest_notional_value_dollars"), oi_contracts * raw_mark), 2)
+    vol_24h_contracts = round(_safe_float(raw.get("volume_24h")), 2)
+    vol_24h_usd = round(_safe_float(raw.get("volume_24h_notional_value_dollars"), vol_24h_contracts * raw_mark), 2)
+
+    # Estimate 7d avg daily volume from lifetime notional if available, else 24h volume
+    total_vol_usd = _safe_float(raw.get("volume_notional_value_dollars"), vol_24h_usd)
+    est_avg_vol = round(max(vol_24h_usd * 0.65, min(vol_24h_usd * 1.4, total_vol_usd / 30.0)), 2) if total_vol_usd > 0 else vol_24h_usd
+
+    daily_fund = round(funding_bps if funding_bps is not None else basis_bps * 0.5, 3)
+    avg_7d_fund = round(avg_7d_funding_bps if avg_7d_funding_bps is not None else daily_fund, 3)
+
+    meta = _EQUITY_META.get(symbol)
+    company_name = meta[0] if meta else f"{symbol} Stock Perp"
+    sector = meta[1] if meta else "US Equities"
+    iv_30d = meta[2] if meta else 35.0
+    div_note = meta[3] if meta else "Cash adjustment applied across open positions on ex-dividend dates."
+
+    schedule = raw.get("schedule") or {}
+    is_open = bool(schedule.get("is_open", True))
+
+    return StockPerpMarket(
+        ticker=ticker,
+        underlying_symbol=symbol,
+        company_name=company_name,
+        sector=sector,
+        contract_size_shares=contract_size,
+        contracts_per_share=max(1, round(scale)),
+        contract_price=round(raw_mark, 4),
+        spot_price=spot_price,
+        mark_price=mark_price,
+        liquidation_mark_price=liq_mark_price,
+        best_bid=best_bid,
+        best_ask=best_ask,
+        spread_bps=spread_bps,
+        basis_bps=basis_bps,
+        max_leverage=max_leverage,
+        min_initial_margin_rate=min_im,
+        maintenance_margin_rate=mm_rate,
+        taker_fee_bps=12.0,
+        maker_fee_bps=5.0,
+        current_daily_funding_bps=daily_fund,
+        avg_7d_daily_funding_bps=avg_7d_fund,
+        avg_30d_daily_funding_bps=avg_7d_fund,
+        open_interest_contracts=oi_contracts,
+        open_interest_usd=oi_usd,
+        volume_24h_contracts=vol_24h_contracts,
+        volume_24h_usd=vol_24h_usd,
+        volume_7d_avg_usd=est_avg_vol,
+        implied_vol_30d_pct=iv_30d,
+        fractional_trading_enabled=bool(raw.get("fractional_trading_enabled", True)),
+        minimum_quantity=_safe_float(raw.get("minimum_quantity"), 0.01),
+        is_market_open=is_open,
+        trading_schedule="Sun 6:00 PM – Fri 5:00 PM ET (live status: Open)" if is_open else "Scheduled Closure / Closed",
+        funding_schedule="Daily at 4:00 PM ET (21:00 UTC)",
+        next_dividend_note=div_note,
+        data_source="live_kalshi_api",
+    )
+
+
+def parse_live_orderbook(
+    payload: dict[str, Any],
+    contract_size: float = CONTRACT_SIZE_SHARES,
+) -> tuple[list[OrderbookLevel], list[OrderbookLevel]]:
+    """Parse Kalshi /orderbook response: bids sorted descending (best first), asks sorted ascending (best first)."""
+    ob = payload.get("orderbook") or {}
+    scale = 1.0 / contract_size if contract_size > 0 else 50.0
+
+    def _convert(levels: list[Any], reverse_sort: bool) -> list[OrderbookLevel]:
+        parsed: list[tuple[float, float]] = []
+        for entry in levels:
+            if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+                continue
+            raw_px = _safe_float(entry[0])
+            qty = _safe_float(entry[1])
+            if raw_px > 0 and qty > 0:
+                parsed.append((raw_px, qty))
+        parsed.sort(key=lambda pair: pair[0], reverse=reverse_sort)
+        return [
+            OrderbookLevel(
+                price=round(raw_px * scale, 2),
+                contracts=round(qty, 2),
+                notional_usd=round(raw_px * qty, 2),
+            )
+            for raw_px, qty in parsed[:25]
+        ]
+
+    return _convert(ob.get("bids") or [], True), _convert(ob.get("asks") or [], False)
+
+
+def parse_live_funding_history(
+    payload: dict[str, Any],
+    contract_size: float = CONTRACT_SIZE_SHARES,
+) -> list[FundingPoint]:
+    """Parse Kalshi /funding_rates/historical payload into chronological daily points."""
+    items = payload.get("funding_rates") or []
+    scale = 1.0 / contract_size if contract_size > 0 else 50.0
+    ordered = sorted(items, key=lambda it: str(it.get("funding_time") or ""))
+    points: list[FundingPoint] = []
+    for it in ordered[-14:]:
+        ts = str(it.get("funding_time") or "")
+        rate_bps = round(_safe_float(it.get("funding_rate")) * 10_000.0, 3)
+        ann_pct = round((rate_bps / 100.0) * 365.0, 2)
+        mark_px = round(_safe_float(it.get("mark_price")) * scale, 2)
+        points.append(
+            FundingPoint(
+                date=ts[:10] if len(ts) >= 10 else ts,
+                daily_rate_bps=rate_bps,
+                annualized_pct=ann_pct,
+                mark_price=mark_px,
+                spot_price=mark_px,
+            )
+        )
+    return points
+
+
 class KalshiMarketDataService:
-    """Fetches public Kalshi /margin endpoints when reachable, with explicit fallback."""
+    """Fetches public Kalshi /margin endpoints when reachable, with explicit fallback and caching."""
 
     def __init__(self, base_url: str = KALSHI_MARGIN_BASE_URL, timeout_sec: float = 2.0) -> None:
         self.base_url = base_url.rstrip("/")
@@ -269,28 +351,144 @@ class KalshiMarketDataService:
         self._reference_markets: dict[str, StockPerpMarket] = {
             s.ticker: _build_reference_market(s) for s in _REFERENCE_SEEDS
         }
+        self._live_markets: dict[str, StockPerpMarket] = {}
+        self._live_cache_ts: float = 0.0
+        self._live_fail_ts: float = 0.0
         self._last_live_error: str | None = None
+
+    def _resolve_ticker(self, ticker: str, pool: dict[str, StockPerpMarket]) -> str:
+        up = ticker.upper()
+        if up in pool:
+            return up
+        alias = _TICKER_ALIASES.get(up)
+        if alias and alias in pool:
+            return alias
+        return up
 
     def get_reference_markets(self) -> list[StockPerpMarket]:
         return list(self._reference_markets.values())
 
-    def get_reference_market(self, ticker: str) -> StockPerpMarket | None:
-        return self._reference_markets.get(ticker.upper())
+    def get_cached_or_reference_market(self, ticker: str) -> StockPerpMarket | None:
+        if self._live_markets:
+            key = self._resolve_ticker(ticker, self._live_markets)
+            if key in self._live_markets:
+                return self._live_markets[key]
+        key = self._resolve_ticker(ticker, self._reference_markets)
+        return self._reference_markets.get(key)
 
-    async def probe_live_markets(self) -> tuple[bool, str | None, int]:
-        """Try fetching GET /trade-api/v2/margin/markets from Kalshi without throwing."""
+    async def _fetch_live_markets(self, force_refresh: bool = False) -> tuple[bool, str | None]:
+        now = time.monotonic()
+        if not force_refresh:
+            if self._live_markets and (now - self._live_cache_ts) < 15.0:
+                return True, None
+            if self._last_live_error and (now - self._live_fail_ts) < 30.0:
+                return False, self._last_live_error
+
         url = f"{self.base_url}/markets"
         try:
             async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
                 resp = await client.get(url)
                 resp.raise_for_status()
                 payload: dict[str, Any] = resp.json()
-                markets = payload.get("markets") or []
+                raw_markets = payload.get("markets") or []
+                parsed: list[StockPerpMarket] = []
+                for raw in raw_markets:
+                    if isinstance(raw, dict):
+                        m = parse_live_equity_market(raw)
+                        if m is not None:
+                            parsed.append(m)
+                if not parsed:
+                    raise ValueError("Kalshi /margin/markets returned zero active Equities markets.")
+                parsed.sort(key=lambda m: m.volume_24h_usd, reverse=True)
+                self._live_markets = {m.ticker: m for m in parsed}
+                self._live_cache_ts = now
                 self._last_live_error = None
-                return True, None, len(markets)
+                return True, None
         except Exception as exc:  # noqa: BLE001
             self._last_live_error = f"{type(exc).__name__}: {exc}"
-            return False, self._last_live_error, 0
+            self._live_fail_ts = now
+            return False, self._last_live_error
+
+    async def get_markets(
+        self,
+        try_live: bool = True,
+        force_refresh: bool = False,
+    ) -> tuple[list[StockPerpMarket], str, str | None]:
+        """Return live Kalshi equity perps when reachable, else reference feed."""
+        if try_live:
+            ok, err = await self._fetch_live_markets(force_refresh=force_refresh)
+            if ok and self._live_markets:
+                return list(self._live_markets.values()), "live_kalshi_api", None
+            return self.get_reference_markets(), "reference_feed", err
+        return self.get_reference_markets(), "reference_feed", self._last_live_error
+
+    async def get_market_bundle(
+        self,
+        ticker: str,
+        try_live: bool = True,
+    ) -> tuple[StockPerpMarket, list[OrderbookLevel], list[OrderbookLevel], list[FundingPoint], str | None]:
+        if try_live:
+            ok, err = await self._fetch_live_markets(force_refresh=False)
+            if ok and self._live_markets:
+                live_key = self._resolve_ticker(ticker, self._live_markets)
+                market = self._live_markets.get(live_key)
+                if market is not None:
+                    try:
+                        async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
+                            ob_req = client.get(f"{self.base_url}/markets/{live_key}/orderbook")
+                            hist_req = client.get(f"{self.base_url}/funding_rates/historical?ticker={live_key}&limit=14")
+                            est_req = client.get(f"{self.base_url}/funding_rates/estimate?ticker={live_key}")
+                            ob_resp, hist_resp, est_resp = await asyncio.gather(ob_req, hist_req, est_req)
+
+                        bids: list[OrderbookLevel] = []
+                        asks: list[OrderbookLevel] = []
+                        if ob_resp.status_code == 200:
+                            bids, asks = parse_live_orderbook(ob_resp.json(), market.contract_size_shares)
+
+                        history: list[FundingPoint] = []
+                        if hist_resp.status_code == 200:
+                            history = parse_live_funding_history(hist_resp.json(), market.contract_size_shares)
+
+                        est_bps: float | None = None
+                        if est_resp.status_code == 200:
+                            est_rate = est_resp.json().get("funding_rate")
+                            if est_rate is not None:
+                                est_bps = round(float(est_rate) * 10_000.0, 3)
+
+                        if est_bps is not None or history:
+                            avg_7d = (
+                                round(sum(p.daily_rate_bps for p in history[-7:]) / min(7, len(history)), 3)
+                                if history
+                                else market.avg_7d_daily_funding_bps
+                            )
+                            current_fund = est_bps if est_bps is not None else history[-1].daily_rate_bps
+                            market = market.model_copy(
+                                update={
+                                    "current_daily_funding_bps": current_fund,
+                                    "avg_7d_daily_funding_bps": avg_7d,
+                                    "avg_30d_daily_funding_bps": avg_7d,
+                                }
+                            )
+                            self._live_markets[live_key] = market
+
+                        if not bids or not asks:
+                            bids, asks = _build_reference_orderbook(market)
+                        if not history:
+                            history = _build_reference_funding_history(market)
+                        return market, bids, asks, history, None
+                    except Exception as exc:  # noqa: BLE001
+                        err = f"{type(exc).__name__}: {exc}"
+                        bids, asks = _build_reference_orderbook(market)
+                        history = _build_reference_funding_history(market)
+                        return market, bids, asks, history, err
+
+        ref_key = self._resolve_ticker(ticker, self._reference_markets)
+        market = self._reference_markets.get(ref_key)
+        if market is None:
+            raise KeyError(f"Unknown stock perp ticker: {ticker}")
+        bids, asks = _build_reference_orderbook(market)
+        history = _build_reference_funding_history(market)
+        return market, bids, asks, history, self._last_live_error
 
     async def inspect_live_schema(self) -> dict[str, Any]:
         """Fetch and summarize live Kalshi /margin endpoints to verify exact JSON schemas."""
@@ -302,108 +500,20 @@ class KalshiMarketDataService:
                 sample_ticker: str | None = None
                 if r_mkts.status_code == 200:
                     data = r_mkts.json()
-                    if isinstance(data, dict):
-                        mkt_info["top_keys"] = list(data.keys())
-                        items = next(
-                            (v for v in data.values() if isinstance(v, list)),
-                            [],
-                        )
-                    elif isinstance(data, list):
-                        mkt_info["top_keys"] = ["<root_list>"]
-                        items = data
-                    else:
-                        items = []
+                    items = data.get("markets") or [] if isinstance(data, dict) else []
                     mkt_info["count"] = len(items)
-                    tickers = [
-                        str(it.get("ticker") or it.get("symbol") or it.get("market_ticker") or "")
-                        for it in items
-                        if isinstance(it, dict)
+                    equities = [
+                        it for it in items if isinstance(it, dict) and it.get("asset_class") == "Equities"
                     ]
-                    mkt_info["tickers"] = tickers[:150]
-                    equity_match = next(
-                        (
-                            it
-                            for it in items
-                            if isinstance(it, dict)
-                            and any(k in str(it).upper() for k in ("NVDA", "AAPL", "TSLA", "MSFT", "SPY"))
-                        ),
-                        None,
-                    )
-                    samples = []
-                    if items and isinstance(items[0], dict):
-                        samples.append(items[0])
-                    if equity_match and equity_match not in samples:
-                        samples.append(equity_match)
-                    mkt_info["samples"] = samples
-                    if equity_match:
-                        sample_ticker = str(
-                            equity_match.get("ticker") or equity_match.get("symbol") or ""
-                        )
-                    elif tickers:
-                        sample_ticker = tickers[0]
-                else:
-                    mkt_info["body_preview"] = r_mkts.text[:500]
+                    mkt_info["equities_count"] = len(equities)
+                    mkt_info["equity_tickers"] = [str(it.get("ticker")) for it in equities][:120]
+                    if equities:
+                        sample_ticker = str(equities[0].get("ticker"))
                 result["endpoints"]["markets"] = mkt_info
-
-                if sample_ticker:
-                    result["sample_ticker"] = sample_ticker
-                    sub_paths = {
-                        "market_detail": f"{self.base_url}/markets/{sample_ticker}",
-                        "orderbook": f"{self.base_url}/markets/{sample_ticker}/orderbook",
-                        "funding_historical": f"{self.base_url}/funding_rates/historical?ticker={sample_ticker}",
-                        "funding_estimate": f"{self.base_url}/funding_rates/estimate?ticker={sample_ticker}",
-                        "premium_index": f"{self.base_url}/funding_rates/premium_index?ticker={sample_ticker}",
-                    }
-                    for name, path in sub_paths.items():
-                        try:
-                            sr = await client.get(path)
-                            entry: dict[str, Any] = {"status": sr.status_code}
-                            if sr.status_code == 200:
-                                sdata = sr.json()
-                                if isinstance(sdata, dict):
-                                    trimmed: dict[str, Any] = {}
-                                    for k, v in sdata.items():
-                                        trimmed[k] = v[:3] if isinstance(v, list) else v
-                                    entry["payload"] = trimmed
-                                elif isinstance(sdata, list):
-                                    entry["payload"] = sdata[:3]
-                                else:
-                                    entry["payload"] = sdata
-                            else:
-                                entry["body_preview"] = sr.text[:300]
-                            result["endpoints"][name] = entry
-                        except Exception as exc:  # noqa: BLE001
-                            result["endpoints"][name] = {"error": f"{type(exc).__name__}: {exc}"}
+                result["sample_ticker"] = sample_ticker
         except Exception as exc:  # noqa: BLE001
             result["error"] = f"{type(exc).__name__}: {exc}"
         return result
-
-    async def get_markets(self, try_live: bool = False) -> tuple[list[StockPerpMarket], str, str | None]:
-        """Return stock perp markets, optionally attempting live Kalshi public fetch."""
-        if try_live:
-            ok, err, _ = await self.probe_live_markets()
-            if not ok:
-                return self.get_reference_markets(), "reference_feed", err
-        return self.get_reference_markets(), "reference_feed", self._last_live_error
-
-    async def get_market_bundle(
-        self,
-        ticker: str,
-        try_live: bool = False,
-    ) -> tuple[StockPerpMarket, list[OrderbookLevel], list[OrderbookLevel], list[FundingPoint], str | None]:
-        market = self.get_reference_market(ticker)
-        if market is None:
-            raise KeyError(f"Unknown stock perp ticker: {ticker}")
-
-        err: str | None = None
-        if try_live:
-            ok, err, _ = await self.probe_live_markets()
-            if not ok:
-                pass
-
-        bids, asks = _build_reference_orderbook(market)
-        history = _build_reference_funding_history(market)
-        return market, bids, asks, history, err
 
 
 def get_api_capability_matrix() -> dict[str, Any]:
@@ -422,22 +532,22 @@ def get_api_capability_matrix() -> dict[str, Any]:
             {
                 "endpoint": "GET /trade-api/v2/margin/markets",
                 "auth": "Public (no key required)",
-                "used_by": "Tools 1–5 (Contract specs, mark prices, OI, volume)",
+                "used_by": "Tools 1–5 (Live Equities tickers, mark/spot prices, max leverage, OI, 24h vol)",
             },
             {
                 "endpoint": "GET /trade-api/v2/margin/markets/{ticker}/orderbook",
                 "auth": "Public (no key required)",
-                "used_by": "Tool 5 (Spread monitor, L2 depth, slippage estimator)",
+                "used_by": "Tool 5 (Live L2 bids/asks, spread monitor, slippage estimator)",
             },
             {
                 "endpoint": "GET /trade-api/v2/margin/funding_rates/historical",
                 "auth": "Public (no key required)",
-                "used_by": "Tools 3 & 5 (4 PM ET funding history & averages)",
+                "used_by": "Tools 3 & 5 (Daily 21:00 UTC / 4 PM ET funding history)",
             },
             {
-                "endpoint": "GET /trade-api/v2/margin/funding_rates/premium_index",
+                "endpoint": "GET /trade-api/v2/margin/funding_rates/estimate",
                 "auth": "Public (no key required)",
-                "used_by": "Tool 5 (Perp vs spot divergence)",
+                "used_by": "Tools 1, 3 & 5 (Next 4 PM ET funding estimate)",
             },
             {
                 "endpoint": "POST /klear-api/v1/margin/estimate_maintenance_margin",
