@@ -1,0 +1,16 @@
+[project]
+name = "perppilot"
+version = "0.1.0"
+description = "PerpPilot — Kalshi Stock Perps Intelligence & Safety Toolkit (Tools 1-5)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "pydantic>=2.9.0",
+    "httpx>=0.27.0",
+    "pyyaml>=6.0.2",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

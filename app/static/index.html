@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PerpPilot — Kalshi Stock Perps Safety & Intelligence</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">PP</div>
+        <div>
+          <div class="brand-title">PerpPilot <span class="badge-tag">Kalshi Stock Perps</span></div>
+          <div class="brand-sub">Intelligence &amp; Risk Safety Layer · 1 Contract = 0.02 Shares · 4:00 PM ET Daily Funding</div>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="ticker-strip">
+          <label for="global-ticker">Contract</label>
+          <select id="global-ticker"></select>
+          <div class="ticker-pills" id="ticker-summary">
+            <span class="pill">Mark: <strong id="hdr-mark">—</strong></span>
+            <span class="pill">Spot: <strong id="hdr-spot">—</strong></span>
+            <span class="pill">Max Lev: <strong id="hdr-lev">—</strong></span>
+            <span class="pill">Funding/d: <strong id="hdr-fund">—</strong></span>
+          </div>
+        </div>
+        <div class="feed-status">
+          <span id="data-source-badge" class="status-pill status-ref">Reference Feed</span>
+          <button id="probe-live-btn" class="btn-ghost" type="button" title="Test live GET /trade-api/v2/margin/markets">Probe Kalshi API</button>
+        </div>
+      </div>
+    </header>
+
+    <nav class="tool-tabs" role="tablist">
+      <button class="tab-btn active" data-tab="position" type="button">1. Position Calculator</button>
+      <button class="tab-btn" data-tab="liquidation" type="button">2. Liquidation Simulator</button>
+      <button class="tab-btn" data-tab="funding" type="button">3. Funding &amp; Holding Cost</button>
+      <button class="tab-btn" data-tab="comparator" type="button">4. Perp vs Stock vs Options</button>
+      <button class="tab-btn" data-tab="intelligence" type="button">5. Market Intelligence</button>
+    </nav>
+
+    <main class="main-content">
+      <!-- TOOL 1: POSITION CALCULATOR -->
+      <section id="tab-position" class="tab-panel active">
+        <div class="panel-grid">
+          <div class="card form-card">
+            <div class="card-header">
+              <h2>Tool 1 · Stock Perp Position Calculator</h2>
+              <p>Translate dollar margin &amp; leverage into exact 0.02-share Kalshi contracts, fee drag, and scenario P&amp;L.</p>
+            </div>
+
+            <div class="field-group">
+              <label>Direction</label>
+              <div class="segmented" id="pos-side">
+                <button type="button" data-val="long" class="seg-btn active long">Long (Price Up)</button>
+                <button type="button" data-val="short" class="seg-btn short">Short (Price Down)</button>
+              </div>
+            </div>
+
+            <div class="two-col">
+              <div class="field-group">
+                <label for="pos-margin">Margin Capital ($)</label>
+                <input id="pos-margin" type="number" min="1" step="10" value="100" />
+              </div>
+              <div class="field-group">
+                <label for="pos-price">Entry Price ($)</label>
+                <input id="pos-price" type="number" min="0.01" step="0.1" value="182.52" />
+              </div>
+            </div>
+
+            <div class="field-group">
+              <div class="label-row">
+                <label for="pos-leverage">Leverage</label>
+                <span id="pos-lev-badge" class="mono-val">4.0x</span>
+              </div>
+              <input id="pos-leverage" type="range" min="1" max="8" step="0.5" value="4" />
+              <div class="chip-row" id="pos-lev-chips">
+                <button type="button" class="chip" data-lev="1">1x</button>
+                <button type="button" class="chip" data-lev="2">2x</button>
+                <button type="button" class="chip" data-lev="3">3x</button>
+                <button type="button" class="chip active" data-lev="4">4x</button>
+                <button type="button" class="chip" data-lev="5">5x</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <div class="label-row">
+                <label for="pos-move">Target Price Move (%)</label>
+                <span id="pos-move-badge" class="mono-val">+3.0%</span>
+              </div>
+              <input id="pos-move" type="range" min="-25" max="25" step="0.5" value="3" />
+              <div class="chip-row" id="pos-move-chips">
+                <button type="button" class="chip" data-move="-10">-10%</button>
+                <button type="button" class="chip" data-move="-5">-5%</button>
+                <button type="button" class="chip" data-move="1">+1%</button>
+                <button type="button" class="chip active" data-move="3">+3%</button>
+                <button type="button" class="chip" data-move="5">+5%</button>
+                <button type="button" class="chip" data-move="10">+10%</button>
+              </div>
+            </div>
+
+            <div class="two-col">
+              <div class="field-group">
+                <label for="pos-order-type">Order Execution</label>
+                <select id="pos-order-type">
+                  <option value="taker" selected>Taker / Market (12 bps)</option>
+                  <option value="maker">Maker / Limit (5 bps)</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label for="pos-days">Hold Days (4 PM Funding)</label>
+                <input id="pos-days" type="number" min="0" max="365" value="0" />
+              </div>
+            </div>
+
+            <div class="action-row">
+              <button id="sync-to-liq-btn" class="btn-primary" type="button">Simulate Liquidation for This Trade →</button>
+            </div>
+          </div>
+
+          <div class="results-col">
+            <div id="pos-warnings" class="alert-box hidden"></div>
+
+            <div class="kpi-grid">
+              <div class="kpi-card">
+                <div class="kpi-label">Position Exposure</div>
+                <div class="kpi-value" id="pos-notional">—</div>
+                <div class="kpi-sub" id="pos-contracts">— contracts (— shares)</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Estimated Net P&amp;L</div>
+                <div class="kpi-value" id="pos-net-pnl">—</div>
+                <div class="kpi-sub" id="pos-net-roi">Gross: — · ROI: —</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Round-Trip Fee Drag</div>
+                <div class="kpi-value" id="pos-rt-fee">—</div>
+                <div class="kpi-sub" id="pos-fee-drag">—% of margin · BE: —</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Est. Liquidation Mark</div>
+                <div class="kpi-value danger-text" id="pos-liq-price">—</div>
+                <div class="kpi-sub" id="pos-liq-dist">Buffer: —</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header compact">
+                <h3>Kalshi Contract &amp; Fee Breakdown</h3>
+              </div>
+              <div class="detail-strip" id="pos-breakdown"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header compact">
+                <h3>Price Shock Scenario Matrix</h3>
+                <span class="muted">Includes full-notional entry + exit fees &amp; maintenance margin check</span>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Move</th>
+                      <th>Exit Price</th>
+                      <th>Gross P&amp;L</th>
+                      <th>Fees + Fund</th>
+                      <th>Net P&amp;L</th>
+                      <th>Equity Left</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pos-scenarios-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TOOL 2: LIQUIDATION SIMULATOR -->
+      <section id="tab-liquidation" class="tab-panel">
+        <div class="panel-grid">
+          <div class="card form-card">
+            <div class="card-header">
+              <h2>Tool 2 · Interactive Liquidation Simulator</h2>
+              <p>See exact Maintenance Margin thresholds, margin utilization, and overnight gap-through risk.</p>
+            </div>
+
+            <div class="field-group">
+              <label>Direction</label>
+              <div class="segmented" id="liq-side">
+                <button type="button" data-val="long" class="seg-btn active long">Long</button>
+                <button type="button" data-val="short" class="seg-btn short">Short</button>
+              </div>
+            </div>
+
+            <div class="two-col">
+              <div class="field-group">
+                <label for="liq-margin">Initial Margin ($)</label>
+                <input id="liq-margin" type="number" min="1" step="10" value="100" />
+              </div>
+              <div class="field-group">
+                <label for="liq-extra-margin">Extra Safety Margin ($)</label>
+                <input id="liq-extra-margin" type="number" min="0" step="10" value="0" />
+              </div>
+            </div>
+
+            <div class="two-col">
+              <div class="field-group">
+                <label for="liq-entry">Entry Price ($)</label>
+                <input id="liq-entry" type="number" min="0.01" step="0.1" value="182.52" />
+              </div>
+              <div class="field-group">
+                <label for="liq-mm-rate">Maint. Margin Rate (%)</label>
+                <input id="liq-mm-rate" type="number" min="1" max="50" step="0.5" value="10" />
+              </div>
+            </div>
+
+            <div class="field-group">
+              <div class="label-row">
+                <label for="liq-leverage">Entry Leverage</label>
+                <span id="liq-lev-badge" class="mono-val">4.0x</span>
+              </div>
+              <input id="liq-leverage" type="range" min="1" max="8" step="0.5" value="4" />
+            </div>
+
+            <div class="field-group">
+              <div class="label-row">
+                <label for="liq-shock">Simulated Price Shock (%)</label>
+                <span id="liq-shock-badge" class="mono-val">-4.0%</span>
+              </div>
+              <input id="liq-shock" type="range" min="-35" max="35" step="0.5" value="-4" />
+              <div class="chip-row" id="liq-shock-chips">
+                <button type="button" class="chip" data-shock="-18">Flash Gap -18%</button>
+                <button type="button" class="chip" data-shock="-10">Earnings Miss -10%</button>
+                <button type="button" class="chip active" data-shock="-4">Pullback -4%</button>
+                <button type="button" class="chip" data-shock="10">Rally +10%</button>
+                <button type="button" class="chip" data-shock="18">Squeeze +18%</button>
+              </div>
+            </div>
+
+            <label class="checkbox-row">
+              <input id="liq-include-fees" type="checkbox" checked />
+              <span>Reserve taker entry/exit fees inside isolated margin buffer</span>
+            </label>
+          </div>
+
+          <div class="results-col">
+            <div id="liq-gap-warning" class="alert-box hidden"></div>
+
+            <div class="kpi-grid">
+              <div class="kpi-card">
+                <div class="kpi-label">Simulated Mark Price</div>
+                <div class="kpi-value" id="liq-sim-price">—</div>
+                <div class="kpi-sub" id="liq-unrealized">Unrealized P&amp;L: —</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Liquidation Price</div>
+                <div class="kpi-value danger-text" id="liq-mark-price">—</div>
+                <div class="kpi-sub" id="liq-buffer-entry">Entry buffer: —</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Equity vs Maint. Margin</div>
+                <div class="kpi-value" id="liq-equity">—</div>
+                <div class="kpi-sub" id="liq-mm-req">MM Req: —</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Margin Utilization</div>
+                <div class="kpi-value" id="liq-util">—</div>
+                <div class="kpi-sub" id="liq-health-pill">—</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header compact">
+                <h3>Liquidation Price Ladder &amp; Safety Margin</h3>
+                <span class="muted">Liquidation triggers at Maintenance Margin, before equity hits $0</span>
+              </div>
+              <div id="liq-ladder-svg" class="chart-box"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header compact">
+                <h3>What-If: Adding Extra Collateral Buffer</h3>
+                <span class="muted">How extra isolated margin widens your survival zone</span>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Extra Cash</th>
+                      <th>Total Margin</th>
+                      <th>Effective Lev.</th>
+                      <th>Liquidation Price</th>
+                      <th>Safety Buffer</th>
+                    </tr>
+                  </thead>
+                  <tbody id="liq-buffer-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TOOL 3: FUNDING & HOLDING COST CALCULATOR -->
+      <section id="tab-funding" class="tab-panel">
+        <div class="panel-grid">
+          <div class="card form-card">
+            <div class="card-header">
+              <h2>Tool 3 · Funding &amp; Holding Cost Projector</h2>
+              <p>Perps don't expire, so daily 4:00 PM ET funding + fees decide whether a multi-week hold works.</p>
+            </div>
+
+            <div class="field-group">
+              <label>Position Side</label>
+              <div class="segmented" id="fund-side">
+                <button type="button" data-val="long" class="seg-btn active long">Long</button>
+                <button type="button" data-val="short" class="seg-btn short">Short</button>
+              </div>
+            </div>
+
+            <div class="two-col">
+              <div class="field-group">
+                <label for="fund-margin">Margin ($)</label>
+                <input id="fund-margin" type="number" min="1" step="10" value="100" />
+              </div>
+              <div class="field-group">
+                <label for="fund-leverage">Leverage (x)</label>
+                <input id="fund-leverage" type="number" min="1" max="10" step="0.5" value="4" />
+              </div>
+            </div>
+
+            <div class="two-col">
+              <div class="field-group">
+                <label for="fund-rate">Daily Funding (bps/day)</label>
+                <input id="fund-rate" type="number" min="-100" max="100" step="0.1" value="4.8" />
+              </div>
+              <div class="field-group">
+                <label for="fund-order-type">Order Type</label>
+                <select id="fund-order-type">
+                  <option value="taker" selected>Taker (12 bps each way)</option>
+                  <option value="maker">Maker (5 bps each way)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <div class="label-row">
+                <label for="fund-days">Holding Period (Days)</label>
+                <span id="fund-days-badge" class="mono-val">7 days</span>
+              </div>
+              <input id="fund-days" type="range" min="1" max="90" step="1" value="7" />
+              <div class="chip-row" id="fund-day-chips">
+                <button type="button" class="chip" data-days="1">1d</button>
+                <button type="button" class="chip active" data-days="7">7d</button>
+                <button type="button" class="chip" data-days="30">30d</button>
+                <button type="button" class="chip" data-days="90">90d</button>
+              </div>
+            </div>
+
+            <div class="info-note">
+              <strong>Sign convention:</strong> Positive funding = perp trades above spot (<strong>Longs pay Shorts</strong>). Negative funding = perp trades below spot (<strong>Shorts pay Longs</strong>).
+            </div>
+          </div>
+
+          <div class="results-col">
+            <div class="kpi-grid">
+              <div class="kpi-card">
+                <div class="kpi-label">Daily 4 PM ET Funding</div>
+                <div class="kpi-value" id="fund-daily-usd">—</div>
+                <div class="kpi-sub" id="fund-direction-label">—</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Annualized Carry Rate</div>
+                <div class="kpi-value" id="fund-apr-notional">—</div>
+                <div class="kpi-sub" id="fund-apr-margin">On margin: —</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Total Hold Cost (Selected)</div>
+                <div class="kpi-value" id="fund-total-cost">—</div>
+                <div class="kpi-sub" id="fund-pct-margin">—% of initial margin</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Break-Even Stock Move</div>
+                <div class="kpi-value" id="fund-be-move">—</div>
+                <div class="kpi-sub" id="fund-be-price">Target price: —</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header compact">
+                <h3>Cumulative Holding Cost Over Time (1–90 Days)</h3>
+              </div>
+              <div id="fund-curve-svg" class="chart-box"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header compact">
+                <h3>Horizon Cost Breakdown</h3>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Horizon</th>
+                      <th>Cumulative Funding</th>
+                      <th>Round-Trip Fees</th>
+                      <th>Total Carry + Fees</th>
+                      <th>% of Margin</th>
+                      <th>Break-Even Move</th>
+                    </tr>
+                  </thead>
+                  <tbody id="fund-horizons-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TOOL 4: PERP VS STOCK VS OPTIONS COMPARATOR -->
+      <section id="tab-comparator" class="tab-panel">
+        <div class="card form-bar">
+          <div class="bar-header">
+            <div>
+              <h2>Tool 4 · Perp vs. Stock vs. Options vs. Traditional Futures</h2>
+              <p>Test the exact same trade thesis across all four instruments before choosing.</p>
+            </div>
+          </div>
+          <div class="bar-controls">
+            <div class="field-group">
+              <label>Direction</label>
+              <div class="segmented" id="cmp-side">
+                <button type="button" data-val="long" class="seg-btn active long">Bullish (Long)</button>
+                <button type="button" data-val="short" class="seg-btn short">Bearish (Short)</button>
+              </div>
+            </div>
+            <div class="field-group">
+              <label for="cmp-capital">Capital ($)</label>
+              <input id="cmp-capital" type="number" min="10" step="50" value="1000" />
+            </div>
+            <div class="field-group">
+              <label for="cmp-lev">Perp Leverage (x)</label>
+              <input id="cmp-lev" type="number" min="1" max="10" step="0.5" value="4" />
+            </div>
+            <div class="field-group">
+              <label for="cmp-move">Expected Move (%)</label>
+              <input id="cmp-move" type="number" min="-80" max="200" step="1" value="5" />
+            </div>
+            <div class="field-group">
+              <label for="cmp-days">Hold Days</label>
+              <input id="cmp-days" type="number" min="1" max="180" step="1" value="14" />
+            </div>
+          </div>
+        </div>
+
+        <div class="cmp-cards" id="cmp-cards"></div>
+
+        <div class="card" style="margin-top: 16px;">
+          <div class="card-header compact">
+            <h3>Structural Comparison Matrix</h3>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Instrument</th>
+                  <th>Effective Leverage</th>
+                  <th>Expiration</th>
+                  <th>Trading Hours</th>
+                  <th>Ownership &amp; Dividends</th>
+                  <th>Downside Risk</th>
+                  <th>Net P&amp;L</th>
+                </tr>
+              </thead>
+              <tbody id="cmp-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TOOL 5: PERP MARKET INTELLIGENCE DASHBOARD -->
+      <section id="tab-intelligence" class="tab-panel">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Perp Mark vs. Underlying Spot</div>
+            <div class="kpi-value" id="intel-mark-spot">—</div>
+            <div class="kpi-sub" id="intel-basis">Basis: —</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Open Interest &amp; 24h Volume</div>
+            <div class="kpi-value" id="intel-oi">—</div>
+            <div class="kpi-sub" id="intel-vol">24h Vol: —</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Bid / Ask Spread &amp; Imbalance</div>
+            <div class="kpi-value" id="intel-spread">—</div>
+            <div class="kpi-sub" id="intel-imbalance">1% Depth Imbalance: —</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Liquidity Health Score</div>
+            <div class="kpi-value" id="intel-score">—</div>
+            <div class="kpi-sub" id="intel-verdict">—</div>
+          </div>
+        </div>
+
+        <div id="intel-basis-note" class="info-note" style="margin: 14px 0;"></div>
+
+        <div class="two-col-wide">
+          <div class="card">
+            <div class="card-header compact">
+              <h3>L2 Orderbook Cumulative Depth</h3>
+              <span class="muted">12 bid &amp; ask levels around mark</span>
+            </div>
+            <div id="intel-depth-svg" class="chart-box"></div>
+          </div>
+          <div class="card">
+            <div class="card-header compact">
+              <h3>14-Day 4:00 PM ET Funding History (bps/day)</h3>
+              <span class="muted">Positive = longs pay shorts</span>
+            </div>
+            <div id="intel-funding-svg" class="chart-box"></div>
+          </div>
+        </div>
+
+        <div class="two-col-wide" style="margin-top: 16px;">
+          <div class="card">
+            <div class="card-header compact">
+              <h3>Market Order Slippage Estimator</h3>
+              <span class="muted">Simulated fill across live/reference L2 book</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Order Size</th>
+                    <th>Contracts</th>
+                    <th>Buy Avg / Slip</th>
+                    <th>Sell Avg / Slip</th>
+                  </tr>
+                </thead>
+                <tbody id="intel-slippage-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header compact">
+              <h3>Kalshi Perps API Capability Matrix</h3>
+              <span class="muted">Verified endpoints in /trade-api/v2/margin</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Endpoint</th>
+                    <th>Auth</th>
+                    <th>Role in PerpPilot</th>
+                  </tr>
+                </thead>
+                <tbody id="intel-api-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
