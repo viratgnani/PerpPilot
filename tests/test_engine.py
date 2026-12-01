@@ -19,6 +19,7 @@ from app.kalshi_client import (
     _build_reference_orderbook,
     parse_live_equity_market,
     parse_live_funding_history,
+    parse_live_market,
     parse_live_orderbook,
 )
 from app.models import (
@@ -246,8 +247,30 @@ def test_live_kalshi_schema_parsers() -> None:
     assert parsed.max_leverage == pytest.approx(4.96, abs=0.01)
     assert parsed.data_source == "live_kalshi_api"
 
-    # Non-equities market should be filtered out
+    # Non-equities filtered when equities_only=True, but included by parse_live_market
     assert parse_live_equity_market({**raw_mkt, "asset_class": "Crypto", "ticker": "KXBTCPERP"}) is None
+    btc = parse_live_market(
+        {
+            **raw_mkt,
+            "asset_class": "Crypto",
+            "ticker": "KXBTCPERP",
+            "title": "BTC",
+            "contract_size": "0.000100",
+            "underlying_multiplier": "1.000000",
+            "price": "9.0000",
+            "settlement_mark_price": {"price": "9.0000", "ts_ms": 1},
+            "reference_price": {"price": "8.9950", "ts_ms": 1},
+            "bid": "8.9990",
+            "ask": "9.0010",
+        }
+    )
+    assert btc is not None
+    assert btc.asset_class == "Crypto"
+    assert btc.mark_price == pytest.approx(90000.0, abs=1.0)
+
+    # Fractional contract sizing
+    frac_c, _, _, _, _, _ = size_kalshi_contracts(100.0, 4.0, 180.0, "fractional", 0.02)
+    assert frac_c == pytest.approx(111.11, abs=1e-4)
 
     ob_payload = {
         "orderbook": {

@@ -36,36 +36,56 @@ def _resolve_fee_bps(order_type: str, override_bps: float | None, default_taker:
     return default_taker if order_type == "taker" else default_maker
 
 
+def _round_price(px: float) -> float:
+    if px == 0:
+        return 0.0
+    abs_px = abs(px)
+    if abs_px < 0.01:
+        return round(px, 8)
+    if abs_px < 1.0:
+        return round(px, 4)
+    return round(px, 2)
+
+
 def size_kalshi_contracts(
     margin_usd: float,
     leverage: float,
     entry_price: float,
     rounding_mode: str = "floor",
-) -> tuple[int, float, float, float, float, list[str]]:
-    """Convert USD margin + leverage into discrete 0.02-share Kalshi contracts."""
+    contract_unit_size: float = CONTRACT_SIZE_SHARES,
+) -> tuple[float, float, float, float, float, list[str]]:
+    """Convert USD margin + leverage into Kalshi contracts (whole or 0.01 fractional)."""
     warnings: list[str] = []
-    contract_notional = entry_price * CONTRACT_SIZE_SHARES
+    unit_size = contract_unit_size if contract_unit_size > 0 else CONTRACT_SIZE_SHARES
+    contract_notional = entry_price * unit_size
     target_notional = margin_usd * leverage
     raw_contracts = target_notional / contract_notional
 
-    if raw_contracts < 1.0:
-        contracts = 1
+    if rounding_mode == "fractional":
+        contracts = max(0.01, math.floor(raw_contracts * 100.0) / 100.0)
+        if raw_contracts < 0.01:
+            warnings.append(
+                f"Target notional (${target_notional:,.2f}) is below minimum 0.01 Kalshi contract "
+                f"(${contract_notional * 0.01:,.4f}); clamped to 0.01 contract."
+            )
+    elif raw_contracts < 1.0:
+        contracts = 1.0
         warnings.append(
             f"Target notional (${target_notional:,.2f}) is below 1 Kalshi contract "
-            f"(${contract_notional:,.2f} for 0.02 shares); clamped to minimum 1 contract."
+            f"(${contract_notional:,.2f} for {unit_size:g} units); clamped to minimum 1 contract."
         )
     elif rounding_mode == "nearest":
-        contracts = max(1, round(raw_contracts))
+        contracts = float(max(1, round(raw_contracts)))
     else:
-        contracts = max(1, math.floor(raw_contracts))
+        contracts = float(max(1, math.floor(raw_contracts)))
 
-    shares_equivalent = contracts * CONTRACT_SIZE_SHARES
+    shares_equivalent = contracts * unit_size
     actual_notional = shares_equivalent * entry_price
     actual_initial_margin = actual_notional / leverage
     unused_margin = max(0.0, margin_usd - actual_initial_margin)
     if actual_initial_margin > margin_usd + 1e-6:
         warnings.append(
-            f"Discrete 0.02-share contract sizing requires ${actual_initial_margin:,.2f} initial margin "
+            f"Contract sizing requires ${actual_initial_margin:,.2f} initial margin "
             f"(${actual_initial_margin - margin_usd:,.2f} above your ${margin_usd:,.2f} input)."
         )
     return contracts, shares_equivalent, actual_notional, actual_initial_margin, unused_margin, warnings
@@ -139,11 +159,17 @@ def calculate_position(
     r_entry = entry_fee_bps / 10_000.0
     r_exit = exit_fee_bps / 10_000.0
 
+    unit_size = (
+        market.contract_size_shares * market.underlying_multiplier
+        if market
+        else CONTRACT_SIZE_SHARES
+    )
     contracts, shares, notional, init_margin, unused_margin, warnings = size_kalshi_contracts(
         req.margin_usd,
         req.leverage,
         req.entry_price,
         req.rounding_mode,
+        unit_size,
     )
 
     leverage_exceeds = req.leverage > max_lev + 1e-9
@@ -201,7 +227,7 @@ def calculate_position(
         scenarios.append(
             ScenarioRow(
                 move_pct=mv,
-                exit_price=round(px, 2),
+                exit_price=_round_price(px),
                 gross_pnl_usd=round(sc_gross, 2),
                 fees_usd=round(sc_total_fees, 2),
                 funding_usd=round(funding_cost_usd, 2),
@@ -216,14 +242,14 @@ def calculate_position(
     return PositionCalcResponse(
         ticker=req.ticker,
         side=req.side,
-        contract_size_shares=CONTRACT_SIZE_SHARES,
+        contract_size_shares=unit_size,
         requested_margin_usd=round(req.margin_usd, 2),
         requested_leverage=round(req.leverage, 2),
         max_leverage_for_ticker=round(max_lev, 2),
         leverage_exceeds_ticker_max=leverage_exceeds,
         contracts=contracts,
-        shares_equivalent=round(shares, 4),
-        entry_price=round(req.entry_price, 2),
+        shares_equivalent=round(shares, 6),
+        entry_price=_round_price(req.entry_price),
         actual_notional_usd=round(notional, 2),
         actual_initial_margin_usd=round(init_margin, 2),
         unused_margin_usd=round(unused_margin, 2),
@@ -235,13 +261,13 @@ def calculate_position(
         baseline_round_trip_fee_usd=round(baseline_rt_fee, 2),
         fee_drag_pct_of_margin=round(fee_drag_pct_of_margin, 2),
         funding_cost_usd=round(funding_cost_usd, 2),
-        target_exit_price=round(target_exit_price, 2),
+        target_exit_price=_round_price(target_exit_price),
         gross_pnl_usd=round(gross_pnl_usd, 2),
         net_pnl_usd=round(net_pnl_usd, 2),
         net_roi_pct=round(net_roi_pct, 2),
         fee_breakeven_move_pct=round(fee_be_pct, 3),
         total_breakeven_move_pct=round(total_be_pct, 3),
-        liquidation_price=round(liq_price, 2),
+        liquidation_price=_round_price(liq_price),
         distance_to_liq_pct=round(distance_to_liq_pct, 2),
         maintenance_margin_rate=round(mm_rate, 4),
         warnings=warnings,
@@ -251,11 +277,13 @@ def calculate_position(
 
 def simulate_liquidation(req: LiquidationSimRequest) -> LiquidationSimResponse:
     """Tool 2: Visual Liquidation Simulator with Maintenance Margin & Gap-Through Analysis."""
+    unit_size = req.contract_unit_size or CONTRACT_SIZE_SHARES
     contracts, shares, notional_entry, init_margin, _, _ = size_kalshi_contracts(
         req.margin_usd,
         req.leverage,
         req.entry_price,
         req.rounding_mode,
+        unit_size,
     )
     total_allocated_margin = init_margin + req.extra_margin_usd
     r_entry = req.entry_fee_bps / 10_000.0
@@ -355,7 +383,7 @@ def simulate_liquidation(req: LiquidationSimRequest) -> LiquidationSimResponse:
                 extra_margin_usd=round(extra, 2),
                 total_margin_usd=round(tot_m, 2),
                 effective_leverage=round(notional_entry / tot_m, 2) if tot_m > 0 else req.leverage,
-                liquidation_price=round(lp, 2),
+                liquidation_price=_round_price(lp),
                 buffer_from_entry_pct=round(buf_pct, 2),
             )
         )
@@ -364,9 +392,9 @@ def simulate_liquidation(req: LiquidationSimRequest) -> LiquidationSimResponse:
         ticker=req.ticker,
         side=req.side,
         contracts=contracts,
-        shares_equivalent=round(shares, 4),
-        entry_price=round(req.entry_price, 2),
-        simulated_price=round(sim_price, 2),
+        shares_equivalent=round(shares, 6),
+        entry_price=_round_price(req.entry_price),
+        simulated_price=_round_price(sim_price),
         shock_pct=round(req.shock_pct, 2),
         notional_at_entry_usd=round(notional_entry, 2),
         notional_at_sim_usd=round(notional_sim, 2),
@@ -375,8 +403,8 @@ def simulate_liquidation(req: LiquidationSimRequest) -> LiquidationSimResponse:
         total_allocated_margin_usd=round(total_allocated_margin, 2),
         effective_collateral_usd=round(effective_collateral, 2),
         effective_leverage=round(effective_leverage, 2),
-        liquidation_price=round(liq_price, 2),
-        zero_equity_price=round(zero_eq_price, 2),
+        liquidation_price=_round_price(liq_price),
+        zero_equity_price=_round_price(zero_eq_price),
         buffer_from_entry_pct=round(buffer_from_entry_pct, 2),
         distance_from_sim_to_liq_pct=round(dist_sim_to_liq_pct, 2),
         unrealized_pnl_usd=round(unrealized_pnl, 2),
@@ -401,12 +429,18 @@ def calculate_funding(
     exit_bps = _resolve_fee_bps(req.order_type, req.exit_fee_bps, default_taker, default_maker)
     r_entry = entry_bps / 10_000.0
     r_exit = exit_bps / 10_000.0
+    unit_size = (
+        market.contract_size_shares * market.underlying_multiplier
+        if market
+        else CONTRACT_SIZE_SHARES
+    )
 
     contracts, _, notional, init_margin, _, _ = size_kalshi_contracts(
         req.margin_usd,
         req.leverage,
         req.entry_price,
         "floor",
+        unit_size,
     )
 
     entry_fee = notional * r_entry
@@ -505,8 +539,9 @@ def compare_instruments(req: ComparatorRequest, market: StockPerpMarket) -> Comp
 
     # 2. Kalshi Stock Perp
     effective_lev = min(req.perp_leverage, market.max_leverage)
+    unit_size = market.contract_size_shares * market.underlying_multiplier
     _, _, perp_notional, perp_margin, _, _ = size_kalshi_contracts(
-        req.capital_usd, effective_lev, market.mark_price, "floor"
+        req.capital_usd, effective_lev, market.mark_price, "floor", unit_size
     )
     r_taker = market.taker_fee_bps / 10_000.0
     perp_fees = perp_notional * r_taker + (perp_notional * (1.0 + move_frac)) * r_taker
@@ -703,8 +738,9 @@ def build_market_intelligence(
         verdict = "Thin Book — Use resting limit orders to avoid spread slippage"
 
     slippage_estimates: list[SlippageEstimate] = []
+    unit_size = market.contract_size_shares * market.underlying_multiplier
     for size_usd in (500.0, 2_500.0, 10_000.0, 25_000.0):
-        contracts_needed = max(1, round(size_usd / (mid * CONTRACT_SIZE_SHARES)))
+        contracts_needed = max(1, round(size_usd / (mid * unit_size))) if mid * unit_size > 0 else 1
         buy_vwap, buy_bps, buy_fill = _walk_orderbook_slippage(asks, size_usd, mid, True)
         sell_vwap, sell_bps, sell_fill = _walk_orderbook_slippage(bids, size_usd, mid, False)
         slippage_estimates.append(

@@ -1,7 +1,9 @@
 (() => {
   const state = {
     markets: [],
+    filteredMarkets: [],
     marketMap: {},
+    assetClass: "ALL",
     selectedTicker: "KXNVDAPERP",
     posSide: "long",
     liqSide: "long",
@@ -12,7 +14,9 @@
 
   const $ = (id) => document.getElementById(id);
   const fmtUsd = (n, signed = false) => {
-    const abs = Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const a = Math.abs(n);
+    const dec = a > 0 && a < 0.01 ? 6 : a > 0 && a < 1 ? 4 : 2;
+    const abs = a.toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec });
     if (!signed) return n < 0 ? `-$${abs}` : `$${abs}`;
     return n >= 0 ? `+$${abs}` : `-$${abs}`;
   };
@@ -45,15 +49,18 @@
   function updateHeaderTicker() {
     const m = currentMarket();
     if (!m) return;
-    const contractPx = m.contract_price > 0 ? m.contract_price : m.mark_price * m.contract_size_shares;
-    $("hdr-contract-px").textContent = `$${contractPx.toFixed(4)}`;
+    const unitSize = m.contract_size_shares * (m.underlying_multiplier || 1);
+    const contractPx = m.contract_price > 0 ? m.contract_price : m.mark_price * unitSize;
+    $("hdr-contract-px").textContent = `$${contractPx.toFixed(4)} (${unitSize:g})`;
     $("hdr-mark").textContent = fmtUsd(m.mark_price);
     $("hdr-spot").textContent = fmtUsd(m.spot_price);
+    $("hdr-bid-ask").textContent = `${fmtUsd(m.best_bid)} / ${fmtUsd(m.best_ask)}`;
     $("hdr-lev").textContent = `${m.max_leverage.toFixed(2)}x`;
     $("hdr-fund").textContent = `${m.current_daily_funding_bps >= 0 ? "+" : ""}${m.current_daily_funding_bps.toFixed(2)} bps`;
 
-    $("pos-price").value = m.mark_price.toFixed(2);
-    $("liq-entry").value = m.mark_price.toFixed(2);
+    const pxDec = m.mark_price < 1 ? 4 : 2;
+    $("pos-price").value = m.mark_price.toFixed(pxDec);
+    $("liq-entry").value = m.mark_price.toFixed(pxDec);
     $("liq-mm-rate").value = (m.maintenance_margin_rate * 100).toFixed(1);
     $("fund-rate").value = m.current_daily_funding_bps.toFixed(2);
 
@@ -71,12 +78,12 @@
     const badge = $("data-source-badge");
     if (dataSource === "live_kalshi_api") {
       badge.className = "status-pill status-live";
-      badge.textContent = `Live Kalshi API (${count} Stocks)`;
-      badge.title = "Connected to https://external-api.kalshi.com/trade-api/v2/margin";
+      badge.textContent = `Live Kalshi API (${count} Contracts)`;
+      badge.title = "Live data from Kalshi /trade-api/v2/margin";
     } else {
       badge.className = "status-pill status-ref";
       badge.textContent = "Reference Feed";
-      badge.title = err || "Using reference stock perp feed";
+      badge.title = err || "Using reference perp feed";
     }
   }
 
@@ -168,16 +175,18 @@
   async function refreshLiquidation() {
     const m = currentMarket();
     if (!m) return;
+    const unitSize = m.contract_size_shares * (m.underlying_multiplier || 1);
     const payload = {
       ticker: m.ticker,
       side: state.liqSide,
       margin_usd: Math.max(1, Number($("liq-margin").value) || 100),
       extra_margin_usd: Math.max(0, Number($("liq-extra-margin").value) || 0),
       leverage: Math.max(1, Number($("liq-leverage").value) || 4),
-      entry_price: Math.max(0.01, Number($("liq-entry").value) || m.mark_price),
+      entry_price: Math.max(0.000001, Number($("liq-entry").value) || m.mark_price),
       shock_pct: Number($("liq-shock").value) || 0,
       maintenance_margin_rate: Math.max(0.01, (Number($("liq-mm-rate").value) || 10) / 100),
       include_fees_in_margin: $("liq-include-fees").checked,
+      contract_unit_size: unitSize,
     };
     const res = await apiPost("/api/v1/calculate/liquidation", payload);
 
@@ -222,7 +231,7 @@
     const prices = [res.entry_price, res.simulated_price, res.liquidation_price, res.zero_equity_price];
     const minP = Math.min(...prices) * 0.96;
     const maxP = Math.max(...prices) * 1.04;
-    const span = Math.max(1, maxP - minP);
+    const span = Math.max(1e-6, maxP - minP);
     const W = 720, H = 165, padL = 44, padR = 44;
     const xOf = (p) => padL + ((p - minP) / span) * (W - padL - padR);
 
@@ -376,9 +385,15 @@
     ]);
 
     const mk = intel.market;
+    const prevFund = state.marketMap[mk.ticker]?.current_daily_funding_bps;
     state.marketMap[mk.ticker] = mk;
     if (mk.ticker === state.selectedTicker) {
       $("hdr-fund").textContent = `${mk.current_daily_funding_bps >= 0 ? "+" : ""}${mk.current_daily_funding_bps.toFixed(2)} bps`;
+      if (prevFund !== undefined && Math.abs(prevFund - mk.current_daily_funding_bps) > 1e-4) {
+        $("fund-rate").value = mk.current_daily_funding_bps.toFixed(2);
+        refreshFunding();
+        refreshPosition();
+      }
     }
     $("intel-mark-spot").textContent = `${fmtUsd(mk.mark_price)} / ${fmtUsd(mk.spot_price)}`;
     $("intel-basis").textContent = `Basis: ${mk.basis_bps >= 0 ? "+" : ""}${mk.basis_bps.toFixed(1)} bps`;
@@ -475,24 +490,52 @@
     ]);
   }
 
+  function renderContractOptions() {
+    state.filteredMarkets =
+      state.assetClass === "ALL"
+        ? state.markets
+        : state.markets.filter((m) => m.asset_class === state.assetClass);
+    const sel = $("global-ticker");
+    sel.innerHTML = state.filteredMarkets
+      .map((m) => `<option value="${m.ticker}">${m.underlying_symbol} · ${m.ticker} (${fmtUsd(m.mark_price)})</option>`)
+      .join("");
+    if (!state.filteredMarkets.some((m) => m.ticker === state.selectedTicker) && state.filteredMarkets.length) {
+      state.selectedTicker = state.filteredMarkets[0].ticker;
+    }
+    sel.value = state.selectedTicker;
+  }
+
   function populateMarkets(data) {
     state.markets = data.markets;
     state.marketMap = {};
     state.markets.forEach((m) => { state.marketMap[m.ticker] = m; });
     updateFeedBadge(data.data_source, state.markets.length, data.live_probe_error);
 
-    const sel = $("global-ticker");
-    sel.innerHTML = state.markets.map((m) => `<option value="${m.ticker}">${m.underlying_symbol} · ${m.ticker}</option>`).join("");
-    if (!state.marketMap[state.selectedTicker] && state.markets.length) {
-      state.selectedTicker = state.markets[0].ticker;
-    }
-    sel.value = state.selectedTicker;
+    const counts = {};
+    state.markets.forEach((m) => {
+      counts[m.asset_class] = (counts[m.asset_class] || 0) + 1;
+    });
+    const clsSel = $("asset-class-filter");
+    clsSel.innerHTML = [
+      `<option value="ALL">All (${state.markets.length})</option>`,
+      ...Object.keys(counts).sort().map((c) => `<option value="${c}">${c} (${counts[c]})</option>`),
+    ].join("");
+    clsSel.value = state.assetClass;
+
+    renderContractOptions();
   }
 
   async function init() {
     setupTabs();
     const data = await apiGet("/api/v1/markets?live=true");
     populateMarkets(data);
+
+    $("asset-class-filter").addEventListener("change", (e) => {
+      state.assetClass = e.target.value;
+      renderContractOptions();
+      updateHeaderTicker();
+      refreshAll(true);
+    });
 
     const sel = $("global-ticker");
     sel.addEventListener("change", () => {

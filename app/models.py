@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 Side = Literal["long", "short"]
 OrderType = Literal["taker", "maker"]
-RoundingMode = Literal["floor", "nearest"]
+RoundingMode = Literal["floor", "nearest", "fractional"]
 DataSource = Literal["live_kalshi_api", "reference_feed"]
 
 
@@ -30,8 +30,10 @@ class StockPerpMarket(BaseModel):
     underlying_symbol: str
     company_name: str
     sector: str
+    asset_class: str = "Equities"
     contract_size_shares: float = 0.02
-    contracts_per_share: int = 50
+    underlying_multiplier: float = 1.0
+    contracts_per_share: float = 50.0
     contract_price: float = 0.0
     spot_price: float
     mark_price: float
@@ -100,7 +102,7 @@ class PositionCalcResponse(BaseModel):
     requested_leverage: float
     max_leverage_for_ticker: float
     leverage_exceeds_ticker_max: bool
-    contracts: int
+    contracts: float
     shares_equivalent: float
     entry_price: float
     actual_notional_usd: float
@@ -141,6 +143,7 @@ class LiquidationSimRequest(BaseModel):
     accrued_funding_usd: float = Field(0.0, ge=-1_000_000, le=1_000_000)
     include_fees_in_margin: bool = True
     rounding_mode: RoundingMode = "floor"
+    contract_unit_size: float | None = Field(default=None, gt=0)
 
 
 class MarginBufferPoint(BaseModel):
@@ -154,7 +157,7 @@ class MarginBufferPoint(BaseModel):
 class LiquidationSimResponse(BaseModel):
     ticker: str
     side: Side
-    contracts: int
+    contracts: float
     shares_equivalent: float
     entry_price: float
     simulated_price: float
@@ -206,7 +209,7 @@ class HorizonProjection(BaseModel):
 class FundingCalcResponse(BaseModel):
     ticker: str
     side: Side
-    contracts: int
+    contracts: float
     actual_notional_usd: float
     actual_initial_margin_usd: float
     daily_funding_bps: float

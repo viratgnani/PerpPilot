@@ -12,19 +12,24 @@
       <div class="brand">
         <div class="brand-mark">PP</div>
         <div>
-          <div class="brand-title">PerpPilot <span class="badge-tag">Kalshi Stock Perps</span></div>
-          <div class="brand-sub">Intelligence &amp; Risk Safety Layer · 1 Contract = 0.02 Shares · 4:00 PM ET Daily Funding</div>
+          <div class="brand-title">PerpPilot <span class="badge-tag">Kalshi Perps</span></div>
+          <div class="brand-sub">Intelligence &amp; Risk Safety Layer · Exact Kalshi Margin Contracts &amp; Funding</div>
         </div>
       </div>
 
       <div class="topbar-controls">
         <div class="ticker-strip">
+          <label for="asset-class-filter">Class</label>
+          <select id="asset-class-filter" style="min-width: 115px;">
+            <option value="ALL">All</option>
+          </select>
           <label for="global-ticker">Contract</label>
           <select id="global-ticker"></select>
           <div class="ticker-pills" id="ticker-summary">
-            <span class="pill">Contract (0.02 sh): <strong id="hdr-contract-px">—</strong></span>
-            <span class="pill">Share Equiv: <strong id="hdr-mark">—</strong></span>
+            <span class="pill">Contract Px: <strong id="hdr-contract-px">—</strong></span>
+            <span class="pill">Asset Price: <strong id="hdr-mark">—</strong></span>
             <span class="pill">Spot: <strong id="hdr-spot">—</strong></span>
+            <span class="pill">Bid / Ask: <strong id="hdr-bid-ask">—</strong></span>
             <span class="pill">Max Lev: <strong id="hdr-lev">—</strong></span>
             <span class="pill">Funding/d: <strong id="hdr-fund">—</strong></span>
           </div>

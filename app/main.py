@@ -75,10 +75,12 @@ async def live_inspect() -> dict[str, Any]:
 async def list_markets(
     live: bool = Query(default=True),
     refresh: bool = Query(default=False),
+    relay: bool = Query(default=True),
 ) -> dict[str, Any]:
     markets, source, live_error = await market_service.get_markets(
         try_live=live,
         force_refresh=refresh,
+        allow_relay=relay,
     )
     return {
         "data_source": source,
@@ -118,9 +120,14 @@ async def api_compare_instruments(req: ComparatorRequest) -> ComparatorResponse:
 async def api_market_intelligence(
     ticker: str,
     live: bool = Query(default=True),
+    relay: bool = Query(default=True),
 ) -> MarketIntelligenceResponse:
     try:
-        market, bids, asks, history, _ = await market_service.get_market_bundle(ticker, try_live=live)
+        market, bids, asks, history, _ = await market_service.get_market_bundle(
+            ticker,
+            try_live=live,
+            allow_relay=relay,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return build_market_intelligence(market, bids, asks, history)
