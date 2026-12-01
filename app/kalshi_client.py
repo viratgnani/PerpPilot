@@ -466,7 +466,7 @@ class KalshiMarketDataService:
         # 2. If running locally where Kalshi is blocked, optionally fetch live snapshot from Render relay
         if allow_relay and self.relay_url:
             try:
-                async with httpx.AsyncClient(timeout=10.0) as client:
+                async with httpx.AsyncClient(timeout=25.0) as client:
                     r_relay = await client.get(
                         f"{self.relay_url}/api/v1/markets",
                         params={"live": "true", "relay": "false", "refresh": "true" if force_refresh else "false"},
@@ -516,7 +516,7 @@ class KalshiMarketDataService:
                     # If local host relies on Render relay, fetch live orderbook & funding bundle via relay
                     if self._via_relay and allow_relay and self.relay_url:
                         try:
-                            async with httpx.AsyncClient(timeout=10.0) as client:
+                            async with httpx.AsyncClient(timeout=25.0) as client:
                                 rr = await client.get(
                                     f"{self.relay_url}/api/v1/intelligence/{live_key}",
                                     params={"live": "true", "relay": "false"},

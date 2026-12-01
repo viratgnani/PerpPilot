@@ -97,3 +97,8 @@ def test_markets_and_all_five_tools_endpoints() -> None:
 
     r_missing = client.get("/api/v1/intelligence/UNKNOWN-PERP?live=false")
     assert r_missing.status_code == 404
+
+    r_js = client.get("/static/app.js")
+    assert r_js.status_code == 200
+    assert ":g}" not in r_js.text
+    assert ":.2f}" not in r_js.text

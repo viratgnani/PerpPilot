@@ -51,7 +51,7 @@
     if (!m) return;
     const unitSize = m.contract_size_shares * (m.underlying_multiplier || 1);
     const contractPx = m.contract_price > 0 ? m.contract_price : m.mark_price * unitSize;
-    $("hdr-contract-px").textContent = `$${contractPx.toFixed(4)} (${unitSize:g})`;
+    $("hdr-contract-px").textContent = `$${contractPx.toFixed(4)} (${Number(unitSize.toPrecision(6))})`;
     $("hdr-mark").textContent = fmtUsd(m.mark_price);
     $("hdr-spot").textContent = fmtUsd(m.spot_price);
     $("hdr-bid-ask").textContent = `${fmtUsd(m.best_bid)} / ${fmtUsd(m.best_ask)}`;
@@ -118,7 +118,7 @@
       side: state.posSide,
       margin_usd: Math.max(1, Number($("pos-margin").value) || 100),
       leverage: Math.max(1, Number($("pos-leverage").value) || 1),
-      entry_price: Math.max(0.01, Number($("pos-price").value) || m.mark_price),
+      entry_price: Math.max(0.000001, Number($("pos-price").value) || m.mark_price),
       price_move_pct: Number($("pos-move").value) || 0,
       order_type: $("pos-order-type").value,
       daily_funding_bps: m.current_daily_funding_bps,
@@ -652,5 +652,13 @@
     await refreshAll();
   }
 
-  init().catch((err) => console.error("PerpPilot init failed:", err));
+  init().catch((err) => {
+    console.error("PerpPilot init failed:", err);
+    const badge = $("data-source-badge");
+    if (badge) {
+      badge.className = "status-pill status-ref";
+      badge.textContent = "Error loading feed";
+      badge.title = String(err);
+    }
+  });
 })();
