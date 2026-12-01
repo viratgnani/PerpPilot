@@ -66,6 +66,11 @@ async def api_capabilities() -> dict[str, Any]:
     return get_api_capability_matrix()
 
 
+@app.get("/api/v1/live-inspect")
+async def live_inspect() -> dict[str, Any]:
+    return await market_service.inspect_live_schema()
+
+
 @app.get("/api/v1/markets")
 async def list_markets(live: bool = Query(default=False)) -> dict[str, Any]:
     markets, source, live_error = await market_service.get_markets(try_live=live)

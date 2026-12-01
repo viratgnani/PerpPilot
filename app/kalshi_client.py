@@ -292,6 +292,92 @@ class KalshiMarketDataService:
             self._last_live_error = f"{type(exc).__name__}: {exc}"
             return False, self._last_live_error, 0
 
+    async def inspect_live_schema(self) -> dict[str, Any]:
+        """Fetch and summarize live Kalshi /margin endpoints to verify exact JSON schemas."""
+        result: dict[str, Any] = {"base_url": self.base_url, "endpoints": {}}
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r_mkts = await client.get(f"{self.base_url}/markets")
+                mkt_info: dict[str, Any] = {"status": r_mkts.status_code}
+                sample_ticker: str | None = None
+                if r_mkts.status_code == 200:
+                    data = r_mkts.json()
+                    if isinstance(data, dict):
+                        mkt_info["top_keys"] = list(data.keys())
+                        items = next(
+                            (v for v in data.values() if isinstance(v, list)),
+                            [],
+                        )
+                    elif isinstance(data, list):
+                        mkt_info["top_keys"] = ["<root_list>"]
+                        items = data
+                    else:
+                        items = []
+                    mkt_info["count"] = len(items)
+                    tickers = [
+                        str(it.get("ticker") or it.get("symbol") or it.get("market_ticker") or "")
+                        for it in items
+                        if isinstance(it, dict)
+                    ]
+                    mkt_info["tickers"] = tickers[:150]
+                    equity_match = next(
+                        (
+                            it
+                            for it in items
+                            if isinstance(it, dict)
+                            and any(k in str(it).upper() for k in ("NVDA", "AAPL", "TSLA", "MSFT", "SPY"))
+                        ),
+                        None,
+                    )
+                    samples = []
+                    if items and isinstance(items[0], dict):
+                        samples.append(items[0])
+                    if equity_match and equity_match not in samples:
+                        samples.append(equity_match)
+                    mkt_info["samples"] = samples
+                    if equity_match:
+                        sample_ticker = str(
+                            equity_match.get("ticker") or equity_match.get("symbol") or ""
+                        )
+                    elif tickers:
+                        sample_ticker = tickers[0]
+                else:
+                    mkt_info["body_preview"] = r_mkts.text[:500]
+                result["endpoints"]["markets"] = mkt_info
+
+                if sample_ticker:
+                    result["sample_ticker"] = sample_ticker
+                    sub_paths = {
+                        "market_detail": f"{self.base_url}/markets/{sample_ticker}",
+                        "orderbook": f"{self.base_url}/markets/{sample_ticker}/orderbook",
+                        "funding_historical": f"{self.base_url}/funding_rates/historical?ticker={sample_ticker}",
+                        "funding_estimate": f"{self.base_url}/funding_rates/estimate?ticker={sample_ticker}",
+                        "premium_index": f"{self.base_url}/funding_rates/premium_index?ticker={sample_ticker}",
+                    }
+                    for name, path in sub_paths.items():
+                        try:
+                            sr = await client.get(path)
+                            entry: dict[str, Any] = {"status": sr.status_code}
+                            if sr.status_code == 200:
+                                sdata = sr.json()
+                                if isinstance(sdata, dict):
+                                    trimmed: dict[str, Any] = {}
+                                    for k, v in sdata.items():
+                                        trimmed[k] = v[:3] if isinstance(v, list) else v
+                                    entry["payload"] = trimmed
+                                elif isinstance(sdata, list):
+                                    entry["payload"] = sdata[:3]
+                                else:
+                                    entry["payload"] = sdata
+                            else:
+                                entry["body_preview"] = sr.text[:300]
+                            result["endpoints"][name] = entry
+                        except Exception as exc:  # noqa: BLE001
+                            result["endpoints"][name] = {"error": f"{type(exc).__name__}: {exc}"}
+        except Exception as exc:  # noqa: BLE001
+            result["error"] = f"{type(exc).__name__}: {exc}"
+        return result
+
     async def get_markets(self, try_live: bool = False) -> tuple[list[StockPerpMarket], str, str | None]:
         """Return stock perp markets, optionally attempting live Kalshi public fetch."""
         if try_live:
